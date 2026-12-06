@@ -1,4 +1,17 @@
 # 总的 Makefile，用于调用目录下各个子工程对应的 Makefile
+# USBPods is the default application in this repository.
+.DEFAULT_GOAL := ac792n_USBPods
+
+.PHONY: ac792n_USBPods clean_ac792n_USBPods flash_ac792n_USBPods
+
+ac792n_USBPods:
+	$(MAKE) -C apps/USBPods/board/wl83 firmware
+
+clean_ac792n_USBPods:
+	$(MAKE) -C apps/USBPods/board/wl83 clean
+
+flash_ac792n_USBPods:
+	$(MAKE) -C apps/USBPods/board/wl83 flash
 # 注意： Linux 下编译方式：
 # 1. 从 http://pkgman.jieliapp.com/doc/all 处找到下载链接
 # 2. 下载后，解压到 /opt/jieli 目录下，保证

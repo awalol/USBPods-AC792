@@ -1,0 +1,72 @@
+#include "app_config.h"
+#include "system/includes.h"
+#include "app_core.h"
+#include "event/key_event.h"
+#include "event/device_event.h"
+#include "usbpods.h"
+
+const struct irq_info irq_info_table[] = {
+#if CPU_CORE_NUM == 1
+    {IRQ_SOFT5_IDX, 6, 0},
+    {IRQ_SOFT4_IDX, 6, 1},
+    {-2, -2, -2},
+#endif
+    {-1, -1, -1},
+};
+
+const struct task_info task_info_table[] = {
+    {"app_core", 15, 2048, 1024},
+    {"sys_event", 29, 512, 0},
+    {"systimer", 14, 256, 0},
+    {"sys_timer", 9, 512, 128},
+    {"btencry", 14, 512, 128},
+    {"btctrler", 19, 768, 384},
+    {"btstack", 18, 2048, 512},
+    {0, 0, 0, 0, 0},
+};
+
+void app_default_event_handler(struct sys_event *event)
+{
+    switch (event->type) {
+    case SYS_BT_EVENT:
+        usbpods_bt_event(event);
+        break;
+    case SYS_DEVICE_EVENT:
+        if (event->from == DEVICE_EVENT_FROM_UAC) {
+            usbpods_usb_event(event->payload);
+        }
+        break;
+    case SYS_KEY_EVENT: {
+        struct key_event *key = (struct key_event *)event->payload;
+        if (key->value == KEY_POWER) {
+            if (key->action == KEY_EVENT_CLICK) {
+                usbpods_console_input('/');
+            } else if (key->action == KEY_EVENT_DOUBLE_CLICK) {
+                struct usbpods_settings cfg;
+                usbpods_settings_get(&cfg);
+                usbpods_console_input(cfg.slot ? '1' : '2');
+            } else if (key->action == KEY_EVENT_LONG) {
+                usbpods_console_input('p');
+            }
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+void app_main(void)
+{
+    printf("\nUSBPods AC7925BE / %s %s\n", __DATE__, __TIME__);
+    usbpods_led_init();
+    usbpods_settings_init();
+    usbpods_audio_init();
+    usbpods_console_init();
+    usbpods_bt_init();
+    /* HUSB is the PC-facing connector on the DS5Dongle hardware. */
+    usb_start(1, 0);
+    if (!sys_timer_add(NULL, usbpods_settings_tick, 200)) {
+        puts("USBPods: failed to create settings timer\n");
+    }
+}

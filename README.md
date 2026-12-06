@@ -1,3 +1,16 @@
+# USBPods-AC792
+
+USBPods 的杰理 AC7925BE 移植应用位于 [`sdk/apps/USBPods`](sdk/apps/USBPods/README.md)。
+板级配置沿用 DS5Dongle_AC7925B 的同一硬件。当前首版实现原生 USB → SBC A2DP Source，
+UAC1/UAC2 均通过编译和链接，实际硬件验证及高阶 codec 移植状态见应用说明。
+
+```powershell
+& .\sdk\tools\utils\make.exe -C sdk -j4
+```
+
+默认构建 USBPods UAC1，输出 `sdk/cpu/wl83/tools/sdk.elf`。
+Pico 上游源码保存在 `upstream/`；以下保留杰理 SDK 原始说明。
+
 # AC792N_AIoT_SDK
 
 <div align="center">
