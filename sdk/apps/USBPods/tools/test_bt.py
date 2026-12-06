@@ -1,0 +1,279 @@
+"""Run the actual Bluetooth application state machine with native SDK stubs."""
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+
+app = Path(__file__).resolve().parents[1]
+compiler = next((shutil.which(name) for name in ("gcc", "clang", "cc") if shutil.which(name)), None)
+if not compiler:
+    raise SystemExit("A host C compiler is required")
+
+source = (app / "bt.c").read_text()
+header = (app / "include/usbpods.h").read_text()
+source = re.sub(r'^#include.*$', '', source, flags=re.M)
+header = re.sub(r'^#include.*$', '', header, flags=re.M)
+
+preamble = r"""
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <assert.h>
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+struct sys_event { u16 type; u8 from, len; u8 payload[]; };
+struct bt_event { u8 event, args[7]; u32 value; };
+#define BIT(n) (1u << (n))
+#define MIN(a,b) ((a) < (b) ? (a) : (b))
+#define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
+#define A2DP_SRC_CH 0x2000
+#define A2DP_CH 0x04
+#define Q_CALLBACK 1
+#define BT_EVENT_FROM_HCI 2
+#define BT_EVENT_FROM_CON 3
+#define TCFG_STATUS_LED_IO 14
+#define TCFG_RF_SWITCH_IO 1
+#define TCFG_RF_SWITCH_EXTERNAL 0
+/* Native interfaces are stubbed; tests exercise application transitions. */
+enum {
+    USER_CTRL_INQUIRY_CANCEL = 100,
+    USER_CTRL_CONNECTION_CANCEL, USER_CTRL_DISCONNECTION_HCI,
+    USER_CTRL_WRITE_SCAN_DISABLE, USER_CTRL_WRITE_CONN_DISABLE,
+    USER_CTRL_SEARCH_DEVICE, USER_CTRL_START_CONNEC_VIA_ADDR,
+    USER_CTRL_PAIR,
+    BT_STATUS_INIT_OK, BT_STATUS_FIRST_CONNECTED, BT_STATUS_ENCRY_COMPLETE,
+    BT_STATUS_CONN_A2DP_CH, BT_STATUS_DISCON_A2DP_CH, BT_STATUS_FIRST_DISCONNECT,
+    HCI_EVENT_USER_CONFIRMATION_REQUEST, HCI_EVENT_INQUIRY_COMPLETE,
+    HCI_EVENT_CONNECTION_COMPLETE, HCI_EVENT_DISCONNECTION_COMPLETE
+};
+static int os_taskq_post_type(const char *, int, int, int *);
+static void lmp_set_sniff_establish_by_remote(u8);
+static void bt_emitter_set_enable_flag(u8);
+static u32 bt_emitter_cmd_prepare(int, u16, u8 *);
+static u32 bt_cmd_prepare_for_addr(u8 *, int, u16, u8 *);
+static u32 bt_cmd_prepare(int, u16, u8 *);
+static void *btstack_get_conn_device(u8 *);
+static u16 bt_get_curr_channel_state_for_addr(u8 *);
+static void bt_emitter_send_media_toggle(u8 *, u8);
+static void delete_link_key(u8 *, u8);
+static int bt_a2dp_source_init(void *, u16, int);
+static void bt_set_emitter_pin_code_flag(u8);
+static void bt_inquiry_result_handle_register(u8 (*)(char *, u8, u8 *, u32, char));
+static int gpio_set_pull_up(int, int);
+static int gpio_set_pull_down(int, int);
+static int gpio_set_die(int, int);
+static int gpio_direction_output(int, int);
+static void bt_max_pwr_set(int, int, int, int);
+static void bt_set_user_ctrl_conn_num(u8);
+static void set_bt_data_rate_acl_3mbs_mode(u8);
+static void bt_set_page_timeout_value(u16);
+static void bt_set_super_timeout_value(u16);
+static void bt_set_simple_pair_param(u8, u8, u8);
+static void lmp_set_sniff_disable(void);
+static void bt_change_hci_class_type(u32);
+static int btstack_init(void);
+static u16 sys_timer_add(void *, void (*)(void *), u32);
+"""
+
+tests = r"""
+static struct usbpods_settings cfg;
+static u8 native_emitter;
+static u8 native_acl, native_avdtp;
+static u16 native_channels;
+/* Prefix of the SDK configuration read by the native A2DP implementation. */
+struct _stack_config {
+    u32 device_class;
+    u16 page_timeout, supervision_timeout, pending_sdp;
+    u16 support_profile;
+};
+static struct _stack_config native_config;
+struct _stack_config *user_stack_configs = &native_config;
+static int source_requests, dial_requests, remembered, media_starts, stops;
+static int native_a2dp_result;
+static int addressed_disconnects;
+static u8 (*inquiry_cb)(char *, u8, u8 *, u32, char);
+static const u8 test_addr[6] = {1, 2, 3, 4, 5, 6};
+static int os_taskq_post_type(const char *task, int type, int argc, int *argv) {
+    assert(!strcmp(task, "btstack") && type == Q_CALLBACK && argc == 3);
+    return 0;
+}
+static void lmp_set_sniff_establish_by_remote(u8 en) { assert(en == 1); }
+static void bt_emitter_set_enable_flag(u8 en) { native_emitter = en; }
+u8 bt_get_emitter_enable_flag(void) { return native_emitter; }
+static u32 bt_emitter_cmd_prepare(int cmd, u16 size, u8 *data) {
+    if (cmd == USER_CTRL_START_CONNEC_VIA_ADDR) {
+        if (native_acl) return 5; /* The SDK rejects a second page at the ACL limit. */
+        assert(native_emitter && size == 6 && !memcmp(data, test_addr, 6));
+        dial_requests++;
+    }
+    return 0;
+}
+static u32 bt_cmd_prepare_for_addr(u8 *addr, int cmd, u16 len, u8 *data) {
+    assert(!memcmp(addr, test_addr, 6) && len == 0 && !data);
+    assert(cmd == USER_CTRL_CONNECTION_CANCEL || cmd == USER_CTRL_DISCONNECTION_HCI);
+    addressed_disconnects++;
+    return 0;
+}
+static u32 bt_cmd_prepare(int cmd, u16 size, u8 *data) {
+    assert(cmd != USER_CTRL_START_CONNEC_VIA_ADDR); /* Ordinary paging is the regression. */
+    return 0;
+}
+static void *btstack_get_conn_device(u8 *addr) {
+    assert(!memcmp(addr, test_addr, 6));
+    return native_acl ? &native_config : NULL;
+}
+u8 l2cap_search_channel_exist_via_psm(u16 psm) {
+    assert(psm == 0x0019);
+    return native_avdtp;
+}
+int a2dp_send_cmd(u8 *addr, int cmd) {
+    assert(!memcmp(addr, test_addr, 6) && cmd == 50);
+    assert(native_acl && encrypted && !native_avdtp && native_emitter);
+    assert(native_config.support_profile == 0x23);
+    source_requests++;
+    return native_a2dp_result;
+}
+static u16 bt_get_curr_channel_state_for_addr(u8 *addr) {
+    assert(!memcmp(addr, test_addr, 6));
+    return native_channels;
+}
+static void bt_emitter_send_media_toggle(u8 *addr, u8 en) {
+    assert(!memcmp(addr, test_addr, 6));
+    if (en) media_starts++;
+}
+static void delete_link_key(u8 *addr, u8 id) {}
+static int bt_a2dp_source_init(void *buf, u16 len, int enable) {
+    assert(!buf && len == 0 && enable == 1);
+    return 0;
+}
+static void bt_set_emitter_pin_code_flag(u8 value) { assert(value == 0); }
+static void bt_inquiry_result_handle_register(u8 (*cb)(char *, u8, u8 *, u32, char)) {
+    inquiry_cb = cb;
+}
+int a2dp_sbc_encoder_init(void *param) { assert(!param); stops++; return 0; }
+void usbpods_settings_get(struct usbpods_settings *out) { *out = cfg; }
+void usbpods_settings_select(u8 slot) { cfg.slot = slot; }
+void usbpods_settings_clear(void) { memset(&cfg, 0, sizeof(cfg)); }
+int usbpods_slot_valid(const struct usbpods_slot *slot) {
+    return memcmp(slot->addr, "\0\0\0\0\0\0", 6) != 0;
+}
+void usbpods_settings_remember(u8 slot, const u8 *addr, const char *name) {
+    remembered++;
+    memcpy(cfg.slots[slot].addr, addr, 6);
+    snprintf(cfg.slots[slot].name, USBPODS_NAME_LEN, "%s", name);
+}
+void usbpods_console_input(u8 key) {}
+void usbpods_usb_key(u16 key) {}
+int usbpods_audio_streaming(void) { return 0; }
+void usbpods_audio_pump(void *arg) {}
+void usbpods_led_set(u8 on) {}
+static int gpio_set_pull_up(int pin, int v) { return 0; }
+static int gpio_set_pull_down(int pin, int v) { return 0; }
+static int gpio_set_die(int pin, int v) { return 0; }
+static int gpio_direction_output(int pin, int v) { return 0; }
+static void bt_max_pwr_set(int a, int b, int c, int d) {}
+static void bt_set_user_ctrl_conn_num(u8 n) {}
+static void set_bt_data_rate_acl_3mbs_mode(u8 n) {}
+static void bt_set_page_timeout_value(u16 ms) {}
+static void bt_set_super_timeout_value(u16 ms) {}
+static void bt_set_simple_pair_param(u8 a, u8 b, u8 c) {}
+static void lmp_set_sniff_disable(void) {}
+static void bt_change_hci_class_type(u32 cls) {}
+static int btstack_init(void) { return 0; }
+static u16 sys_timer_add(void *arg, void (*cb)(void *), u32 ms) { return 1; }
+static void emit(u8 from, u8 type, u32 value) {
+    struct queued_bt_event *e = calloc(1, sizeof(*e));
+    e->from = from;
+    e->event.event = type;
+    e->event.value = value;
+    memcpy(e->event.args, test_addr, 6);
+    event_dispatch(e);
+}
+int main(void) {
+    cfg.boot_connect = 1;
+    assert(usbpods_bt_init() == 0);
+    emit(BT_EVENT_FROM_CON, BT_STATUS_INIT_OK, 0);
+    assert(ready && native_emitter && searching && inquiry_cb);
+    native_emitter = 0; /* Ensure selection itself establishes the Source role. */
+    assert(inquiry_cb("MOONDROP EDGE 2", 15, (u8 *)test_addr, 0x240404, -38) == 0);
+    assert(native_emitter && pair_selected && waiting_candidate_page && !connecting && !linked);
+    assert(dial_requests == 0); /* No page before inquiry cancellation completes. */
+    emit(BT_EVENT_FROM_HCI, HCI_EVENT_INQUIRY_COMPLETE, 0);
+    assert(connecting && !searching && !waiting_candidate_page && dial_requests == 1);
+    native_acl = 1;
+    emit(BT_EVENT_FROM_HCI, HCI_EVENT_CONNECTION_COMPLETE, 0);
+    assert(linked && !channel_open && !remembered);
+    ticks = 20;
+    profile_poll();
+    command_dispatch((void *)(uintptr_t)'c');
+    assert(source_requests == 0);
+    emit(BT_EVENT_FROM_CON, BT_STATUS_ENCRY_COMPLETE, 0xaa);
+    assert(encrypted && !channel_open && profile_due == 40);
+    ticks = 39;
+    profile_poll();
+    assert(source_requests == 0);
+    ticks = 40;
+    native_acl = 0;
+    profile_poll(); /* The active ACL must still exist in the SDK. */
+    native_acl = 1;
+    native_avdtp = 1;
+    profile_poll(); /* No second AVDTP request while native SDP opens it. */
+    assert(source_requests == 0);
+    native_avdtp = 0;
+    native_emitter = 0;
+    native_config.support_profile = 3; /* SDK may reload old capabilities during pairing. */
+    native_a2dp_result = -1000;
+    profile_poll();
+    assert(source_requests == 1 && native_emitter && profile_result == -1000);
+    native_a2dp_result = 0;
+    ticks = 100; profile_poll();
+    ticks = 160; profile_poll();
+    ticks = 220; profile_poll();
+    assert(source_requests == 3 && dial_requests == 1 && !remembered);
+    ticks = 420; profile_poll();
+    assert(profile_timed_out && source_requests == 3);
+    command_dispatch((void *)(uintptr_t)'c');
+    assert(!profile_timed_out && source_requests == 4);
+    emit(BT_EVENT_FROM_CON, BT_STATUS_CONN_A2DP_CH, A2DP_CH);
+    assert(!channel_open && !remembered);
+    playback_dispatch((void *)(uintptr_t)1);
+    native_channels = A2DP_SRC_CH;
+    native_avdtp = 1;
+    ticks += PROFILE_RETRY_TICKS;
+    profile_poll(); /* Source signaling alone cannot start media. */
+    assert(!channel_open && !remembered && !media_starts && source_requests == 4);
+    native_channels |= A2DP_CH;
+    profile_poll(); /* Channel polling catches a missing media event. */
+    assert(channel_open && remembered == 1 && media_starts == 1);
+    assert(!memcmp(cfg.slots[0].addr, test_addr, 6));
+    emit(BT_EVENT_FROM_CON, BT_STATUS_CONN_A2DP_CH, native_channels);
+    profile_poll();
+    assert(remembered == 1 && media_starts == 1); /* No duplicate START/save. */
+    disconnect_peer('c');
+    assert(disconnecting && next_action == 'c' && addressed_disconnects == 2);
+    emit(BT_EVENT_FROM_CON, BT_STATUS_FIRST_DISCONNECT, 0);
+    assert(linked && next_action == 'c' && dial_requests == 1);
+    native_acl = native_avdtp = 0;
+    native_channels = 0;
+    emit(BT_EVENT_FROM_HCI, HCI_EVENT_DISCONNECTION_COMPLETE, 0);
+    assert(!linked && connecting && dial_requests == 2);
+    assert(!encrypted && !profile_due && !channel_mask);
+    puts("PASS: emitter page after inquiry, addressed AVDTP on encrypted ACL, "
+         "Source role, pending-channel guard, bounded and manual retry, "
+         "Source media readiness, save/START deduplication and addressed disconnect");
+    return 0;
+}
+"""
+
+with tempfile.TemporaryDirectory(prefix="usbpods-bt-test-") as directory:
+    directory = Path(directory)
+    test_c = directory / "test.c"
+    test_c.write_text(preamble + header + source + tests)
+    executable = directory / "test.exe"
+    subprocess.run([compiler, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                    "-Wno-unused-parameter", "-Wno-pointer-to-int-cast",
+                    "-Wno-int-to-pointer-cast", str(test_c), "-o", str(executable)], check=True)
+    subprocess.run([str(executable)], check=True)

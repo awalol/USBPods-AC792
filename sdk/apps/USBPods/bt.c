@@ -23,7 +23,7 @@ static u8 profile_timed_out;
 static u16 channel_mask;
 static u32 profile_started;
 static u32 profile_due;
-static u32 profile_result;
+static int profile_result;
 static u8 next_action;
 static u8 retry_enabled;
 static u8 retries;
@@ -37,8 +37,20 @@ static u32 ticks;
 static volatile u8 pump_queued;
 extern int a2dp_sbc_encoder_init(void *param);
 
-/* Native ABI, verified in this SDK's user_interface.c.o. */
+/* Internal exports from the bundled WL83 btstack.a. The public command API
+ * cannot select both an ACL by address and the emitter role before AVDTP opens. */
+struct _stack_config;
+extern struct _stack_config *user_stack_configs;
 extern u8 bt_get_emitter_enable_flag(void);
+extern int a2dp_send_cmd(u8 *addr, int command);
+extern u8 l2cap_search_channel_exist_via_psm(u16 psm);
+
+#define A2DP_CMD_CONNECT 50
+#define AVDTP_PSM 0x0019
+/* _stack_config.support_profile is a u16 at offset 10 in this SDK. */
+#define STACK_SUPPORT_PROFILE_OFFSET 10
+#define REMOTE_AUDIO_SINK BIT(5)
+#define A2DP_SOURCE_MEDIA_CHANNELS (A2DP_SRC_CH | A2DP_CH)
 
 #define PROFILE_RETRY_TICKS 60  /* 3 seconds; bt_tick runs every 50 ms. */
 #define PROFILE_TIMEOUT_TICKS 400
@@ -72,7 +84,7 @@ static void source_role_enable(void)
 static void profile_wait_begin(void)
 {
     profile_started = ticks;
-    profile_due = ticks + 40; /* Give the native SDP path 2 seconds first. */
+    profile_due = ticks + 20; /* Give the native SDP path 1 second first. */
     profile_attempts = profile_timed_out = 0;
     profile_result = 0;
 }
@@ -116,24 +128,32 @@ static void a2dp_connected(void)
 
 static void profile_connect(void)
 {
-    if (!linked || channel_open || disconnecting || profile_timed_out) {
+    if (!linked || !encrypted || channel_open || disconnecting || profile_timed_out) {
+        return;
+    }
+    /* USBPods allows one Classic ACL. An AVDTP channel for it may already
+     * be opening through SDK discovery or a previous request. */
+    if (!btstack_get_conn_device(peer) || l2cap_search_channel_exist_via_psm(AVDTP_PSM)) {
         return;
     }
     source_role_enable();
-    /* The SDK selects its A2DP role from a profile hint written while processing
-     * START_CONNEC_VIA_ADDR. Submit it through the emitter API first (hint=Sink).
-     * On an existing ACL it does not page again; the following address-scoped
-     * A2DP command uses that hint to create the local Source endpoint.
-     * This SDK declares but does not export bt_emitter_cmd_prepare_for_addr. */
-    profile_result = bt_emitter_cmd_prepare(USER_CTRL_START_CONNEC_VIA_ADDR, 6, peer);
-    if (!profile_result) {
-        profile_result = bt_cmd_prepare_for_addr(peer, USER_CTRL_CONN_A2DP, 0, NULL);
-    }
+    /* a2dp_send_cmd uses support_profile to choose the local endpoint.
+     * Select Source by marking the remote peer as an Audio Sink. */
+    u8 *support_profile = (u8 *)user_stack_configs + STACK_SUPPORT_PROFILE_OFFSET;
+    u16 profiles;
+    memcpy(&profiles, support_profile, sizeof(profiles));
+    profiles |= REMOTE_AUDIO_SINK;
+    memcpy(support_profile, &profiles, sizeof(profiles));
+    profile_result = a2dp_send_cmd(peer, A2DP_CMD_CONNECT);
     profile_attempts++;
     profile_due = ticks + PROFILE_RETRY_TICKS;
-    printf("USBPods: A2DP connect request %u: encrypted=%u emitter=%u "
-           "channels=0x%x result=0x%x\n", profile_attempts, encrypted,
-           bt_get_emitter_enable_flag(), channel_mask, profile_result);
+    printf("USBPods: AVDTP connect on encrypted ACL: attempt=%u channels=0x%x result=%d\n",
+           profile_attempts, channel_mask, profile_result);
+}
+
+static u8 a2dp_source_media_open(u32 channels)
+{
+    return (channels & A2DP_SOURCE_MEDIA_CHANNELS) == A2DP_SOURCE_MEDIA_CHANNELS;
 }
 
 static void profile_poll(void)
@@ -142,7 +162,7 @@ static void profile_poll(void)
         return;
     }
     channel_mask = bt_get_curr_channel_state_for_addr(peer);
-    if (channel_mask & A2DP_SRC_CH) {
+    if (a2dp_source_media_open(channel_mask)) {
         a2dp_connected();
     }
     if (channel_open || profile_timed_out) {
@@ -152,7 +172,7 @@ static void profile_poll(void)
         profile_timed_out = 1;
         profile_due = 0;
         printf("USBPods: A2DP setup timeout: ACL=%u encrypted=%u emitter=%u "
-               "channels=0x%x requests=%u result=0x%x; c=retry, d=disconnect\n",
+               "channels=0x%x requests=%u result=%d; c=retry, d=disconnect\n",
                linked, encrypted, bt_get_emitter_enable_flag(), channel_mask,
                profile_attempts, profile_result);
     } else if (profile_due && ticks >= profile_due && profile_attempts < PROFILE_ATTEMPTS_MAX) {
@@ -429,7 +449,7 @@ static void event_dispatch(void *arg)
             }
             break;
         case BT_STATUS_CONN_A2DP_CH:
-            if (event->value & A2DP_SRC_CH) {
+            if (a2dp_source_media_open(event->value)) {
                 a2dp_connected();
             }
             break;
@@ -559,7 +579,7 @@ static void pump_tick(void *unused)
 void usbpods_bt_status(void)
 {
     printf("BT: ready=%u ACL=%u encrypted=%u scanning=%u wait-page=%u connecting=%u A2DP=%u "
-           "channels=0x%x profile-requests=%u last-result=0x%x timeout=%u\n",
+           "channels=0x%x profile-requests=%u last-result=%d timeout=%u\n",
            ready, linked, encrypted, searching, waiting_candidate_page, connecting, channel_open,
            channel_mask, profile_attempts, profile_result, profile_timed_out);
 }
