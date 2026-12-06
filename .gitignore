@@ -1,17 +1,37 @@
-# macOS noise + editor state (keep git metadata and shared VS Code files)
-.*
-!.git*
-!.editorconfig
-!.vscode/launch.json
-!.vscode/settings.json
+sdk.elf
+symbol_tbl.txt
+download.bat
+app.bin
+app.lz4
+isd_config.ini
+jl_isd.bin
+jl_isd.fw
+jl_isd.ufw
+null
+jl_isd_extend.bin
+sdk_used_list.used
+sdk.elf.o
+UIPACKRES
+AUPACKRES
+LOGOPACKRES
+docs/build/
+docs/source/doxygen_out/
+version.z.o
+section.txt
+*.o
+*.d
+version.z
 
-# build output
-/build*
-/opt/
+# Local reference checkout and analysis workspace.
+/upstream/
+/tmp/
+/cache/
+*.stackdump
 
-# LHDC V5 Rust encoder build artifacts (cargo)
-3rd-party/lhdcv5/target/
-compile_commands.json
-
-# optional vendor add-ons (not part of this repo)
-/private/
+# Native SDK compiler and linker output.
+/sdk/cpu/wl83/tools/sdk.elf.*
+/sdk/cpu/wl83/tools/sdk.map
+/sdk/cpu/wl83/tools/sdk.lst
+/sdk/cpu/wl83/tools/dlog.bin
+/sdk/cpu/wl83/tools/isd_config_loader.ini
+__pycache__/
