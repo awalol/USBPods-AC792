@@ -11,19 +11,25 @@ static u8 update_queued;
 
 static void update_enter(void *unused)
 {
+    if (usbpods_settings_flush()) {
+        spin_lock(&update_lock);
+        update_queued = 0;
+        spin_unlock(&update_lock);
+        puts("USBPods: update cancelled: settings save failed\n");
+        return;
+    }
     usbpods_led_shutdown();
-    usbpods_settings_tick(NULL);
     usbpods_sdk_mask_usb_update();
 }
 
-void go_mask_usb_updata(void)
+int usbpods_update_request(void)
 {
     /* UART and USB setup/SCSI commands all use this entry. USB can call it
      * from IRQ, so defer the blocking LEDC transaction to an RTOS task. */
     spin_lock(&update_lock);
     if (update_queued) {
         spin_unlock(&update_lock);
-        return;
+        return 0;
     }
     update_queued = 1;
     spin_unlock(&update_lock);
@@ -36,4 +42,10 @@ void go_mask_usb_updata(void)
         spin_unlock(&update_lock);
         printf("USBPods: update command queue failed: %d\n", err);
     }
+    return err;
+}
+
+void go_mask_usb_updata(void)
+{
+    usbpods_update_request();
 }

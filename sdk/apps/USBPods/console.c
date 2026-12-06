@@ -9,8 +9,9 @@ void usbpods_console_status(void)
 {
     struct usbpods_settings cfg;
     usbpods_settings_get(&cfg);
-    printf("\nUSBPods AC7925BE: UAC%d, 48kHz/S16/stereo, codec SBC\n",
-           USB_AUDIO_VERSION == 0x20 ? 2 : 1);
+    printf("\nUSBPods AC7925BE: UAC%d, 48kHz/S16/stereo, Source supported=0x%02x preference=%s\n",
+           USB_AUDIO_VERSION == 0x20 ? 2 : 1, usbpods_codec_supported_mask(),
+           usbpods_codec_name(cfg.preferred_codec));
     printf("Selected slot: %u; boot connect: %s\n", cfg.slot + 1,
            cfg.boot_connect ? "on" : "off");
     for (int i = 0; i < USBPODS_SLOT_COUNT; i++) {
@@ -24,6 +25,9 @@ void usbpods_console_status(void)
     }
     usbpods_bt_status();
     usbpods_audio_status();
+    struct usbpods_bt_snapshot bt;
+    usbpods_bt_get(&bt);
+    usbpods_codec_log(bt.name);
     puts("h/Enter=status; p=pair; c=connect; d=disconnect; 1/2=slot;\n"
          "w=boot connect; r=forget; /=play/pause; ,=next; .=previous;\n"
          "[/]=host volume up/down; U=USB bootloader\n");

@@ -1,0 +1,284 @@
+"""Execute real settings, codec, report queue and USB setup code on a host.
+
+Firmware report fixtures are also consumed by test_web.mjs. This catches
+wire offsets, ID framing and native/wire MAC order across C and JavaScript.
+"""
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+
+app = Path(__file__).resolve().parents[1]
+compiler = next((shutil.which(n) for n in ("gcc", "clang", "cc") if shutil.which(n)), None)
+if not compiler:
+    raise SystemExit("A host C compiler is required")
+header = re.sub(r"^#include.*$", "", (app / "include/usbpods.h").read_text(), flags=re.M)
+preamble = r"""
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stddef.h>
+#include <assert.h>
+#include "codec/sbc_enc.h"
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef u8 usb_dev;
+typedef int spinlock_t;
+typedef int OS_MUTEX;
+#define MIN(a,b) ((a)<(b)?(a):(b))
+#define BIT(n) (1u<<(n))
+#define ARRAY_SIZE(x) (sizeof(x)/sizeof((x)[0]))
+#define spin_lock(x) ((void)(x))
+#define spin_unlock(x) ((void)(x))
+#define USBPODS_SETTINGS_ID 1
+#define USBPODS_LHDC_SOURCE 1
+#define USB_AUDIO_VERSION 0x10
+#define USB_TYPE_CLASS 0x20
+#define USB_TYPE_MASK 0x60
+#define USB_REQ_GET_REPORT 1
+#define USB_REQ_SET_REPORT 9
+#define USB_REQ_GET_INTERFACE 10
+#define USB_REQ_SET_INTERFACE 11
+#define USB_DT_INTERFACE 4
+#define USB_EP0_STAGE_SETUP 0
+#define USB_EP0_SET_STALL 3
+struct usb_ctrlrequest {u8 bRequestType,bRequest;u16 wValue,wIndex,wLength;};
+struct usb_device_t {u8 setup[768];u8 bsetup_phase;};
+struct sys_event;
+int syscfg_read(int,void *,int);
+int syscfg_write(int,const void *,int);
+int os_mutex_create(OS_MUTEX *);
+int os_mutex_pend(OS_MUTEX *,int);
+int os_mutex_post(OS_MUTEX *);
+u8 usb_device2id(const struct usb_device_t *);
+void usb_read_ep0(usb_dev,u8 *,u32);
+u32 usb_read_count0(usb_dev);
+void usb_ep0_Set_Stall(usb_dev);
+void usb_set_setup_phase(struct usb_device_t *,u8);
+void *usb_get_setup_buffer(const struct usb_device_t *);
+u8 *usb_set_data_payload(struct usb_device_t *,struct usb_ctrlrequest *,const void *,u32);
+void usb_set_setup_recv(struct usb_device_t *,void *);
+u32 usb_set_interface_hander(usb_dev,u32,u32 (*)(struct usb_device_t *,struct usb_ctrlrequest *));
+"""
+tests = r"""
+struct settings_v2 {
+    u32 magic;u16 version;u8 slot,boot_connect;struct usbpods_slot slots[2];
+    u8 codec_dis,preferred_codec,connmode,usb_volume,btn_mode,reserved[3];u32 crc;
+};
+static u8 vm[512], rx[16];
+static int vm_size, writes, write_fail, bt_calls, irq, key_calls, update_calls, applied_volume;
+static const u8 *replay_during_execution;
+static u32 rx_size, tx_size;
+static struct usbpods_bt_snapshot peer;
+static u32 (*receive)(struct usb_device_t *, struct usb_ctrlrequest *);
+static u32 (*vendor)(struct usb_device_t *, struct usb_ctrlrequest *);
+extern int usbpods_hid_setup(struct usb_device_t *,struct usb_ctrlrequest *);
+extern const u8 *usbpods_hid_report_descriptor(u32 *);
+extern u32 usbpods_webusb_desc_config(usb_dev,u8 *,u32 *);
+int os_mutex_create(OS_MUTEX *m){*m=0;return 0;}
+int os_mutex_pend(OS_MUTEX *m,int timeout){assert(!irq&&!*m);*m=1;return 0;}
+int os_mutex_post(OS_MUTEX *m){assert(*m);*m=0;return 0;}
+int syscfg_read(int id,void *out,int len){assert(id==1);if(len!=vm_size)return -1;memcpy(out,vm,len);return len;}
+int syscfg_write(int id,const void *in,int len){
+    assert(!irq&&id==1);writes++;if(write_fail)return -1;
+    assert(len<=sizeof(vm));memcpy(vm,in,len);vm_size=len;return len;
+}
+void usbpods_bt_get(struct usbpods_bt_snapshot *out){*out=peer;}
+void usbpods_audio_get(struct usbpods_audio_snapshot *out){usbpods_codec_get(out);out->packets=12;}
+void usbpods_audio_software_volume(u8 volume){assert(!irq);applied_volume=volume;}
+int usbpods_bt_control(u8 op,u8 value,u8 extra){
+    assert(!irq);
+    bt_calls++;
+    if (replay_during_execution) {
+        const u8 *retry=replay_during_execution;
+        replay_during_execution=NULL;
+        irq=1;
+        assert(usbpods_control_set(2,retry,8)==USBPODS_PENDING);
+        irq=0;
+    }
+    return USBPODS_OK;
+}
+void usbpods_usb_key(u16 key){assert(!irq&&key);key_calls++;}
+int usbpods_usb_key_submit(u16 key){usbpods_usb_key(key);return 0;}
+void go_mask_usb_updata(void){assert(!irq);update_calls++;}
+int usbpods_update_request(void){go_mask_usb_updata();return 0;}
+u8 usb_device2id(const struct usb_device_t *d){return 1;}
+void usb_read_ep0(usb_dev id,u8 *out,u32 len){assert(id==1&&len<=rx_size);memcpy(out,rx,len);}
+u32 usb_read_count0(usb_dev id){assert(id==1);return rx_size;}
+void usb_ep0_Set_Stall(usb_dev id){assert(id==1);}
+void usb_set_setup_phase(struct usb_device_t *d,u8 phase){d->bsetup_phase=phase;}
+void *usb_get_setup_buffer(const struct usb_device_t *d){return (void *)d->setup;}
+u8 *usb_set_data_payload(struct usb_device_t *d,struct usb_ctrlrequest *r,const void *data,u32 len){
+    tx_size=MIN(len,r->wLength);assert(tx_size<=768);memmove(d->setup,data,tx_size);d->bsetup_phase=1;return d->setup;
+}
+void usb_set_setup_recv(struct usb_device_t *d,void *fn){receive=fn;}
+u32 usb_set_interface_hander(usb_dev id,u32 itf,u32(*fn)(struct usb_device_t *,struct usb_ctrlrequest *)){
+    assert(id==1&&itf==3);vendor=fn;return itf;
+}
+static u32 crc(const void *buf,unsigned int len){
+    const u8 *p=buf;u32 c=~0u;
+    while(len--){c^=*p++;for(int i=0;i<8;i++)c=(c>>1)^(0xedb88320u&(0u-(c&1)));}
+    return ~c;
+}
+static void save_fixture(const char *path,u8 id){
+    u8 buf[256];u16 n=usbpods_control_get(id,buf,sizeof(buf));
+    FILE *f=fopen(path,"wb");assert(f);assert(fwrite(buf,1,n,f)==n);fclose(f);
+}
+static void get_ack(u8 *buf){assert(usbpods_control_get(13,buf,64)==64);}
+int main(int argc,char **argv){
+    assert(argc==2);
+    /* v1 is read again at its old size: real SDK VM may reject a larger read. */
+    struct old_settings {u32 magic;u16 version;u8 slot,boot;struct usbpods_slot slots[2];u32 checksum;};
+    struct old_settings old={0};
+    old.magic=0x55504253;old.version=1;old.slot=1;old.boot=1;
+    memcpy(old.slots[1].addr,"\1\2\3\4\5\6",6);
+    strcpy(old.slots[1].name,"MOONDROP EDGE 2");
+    old.checksum=crc(&old,offsetof(struct old_settings,checksum));
+    memcpy(vm,&old,sizeof(old));vm_size=sizeof(old);
+    usbpods_settings_init();
+    struct usbpods_settings cfg;
+    usbpods_settings_get(&cfg);
+    assert(cfg.version==3&&cfg.slot==1&&cfg.usb_volume==100&&cfg.connmode==1&&cfg.lhdc_rate==1);
+    assert(!memcmp(cfg.slots[1].addr,old.slots[1].addr,6));
+    assert(!strcmp(cfg.slots[1].name,"MOONDROP EDGE 2"));
+    usbpods_settings_tick(NULL);assert(writes==1&&vm_size==sizeof(cfg));
+    struct settings_v2 old2={0};
+    old2.magic=old.magic;old2.version=2;old2.slot=1;old2.boot_connect=1;
+    memcpy(old2.slots,old.slots,sizeof(old2.slots));
+    old2.codec_dis=8;old2.preferred_codec=5;old2.connmode=3;old2.usb_volume=77;old2.btn_mode=4;
+    memset(old2.reserved,0xff,sizeof(old2.reserved));
+    old2.crc=crc(&old2,offsetof(struct settings_v2,crc));
+    memcpy(vm,&old2,sizeof(old2));vm_size=sizeof(old2);
+    usbpods_settings_init();usbpods_settings_get(&cfg);
+    assert(cfg.version==3&&cfg.slot==1&&cfg.boot_connect==1&&cfg.preferred_codec==5&&cfg.codec_dis==8&&
+           cfg.connmode==3&&cfg.usb_volume==77&&cfg.btn_mode==4&&cfg.lhdc_rate==USBPODS_LHDC_RATE_256);
+    assert(!memcmp(cfg.slots,old.slots,sizeof(cfg.slots)));
+    assert(usbpods_settings_option(49,4,0)==USBPODS_OK);
+    assert(usbpods_settings_option(43,0x3c,0)==USBPODS_OK);
+    assert(usbpods_settings_option(43,2,0)==USBPODS_INVALID); /* mandatory SBC */
+    assert(usbpods_settings_option(24,4,0)==USBPODS_UNSUPPORTED); /* UAC is compile-time */
+    assert(usbpods_settings_option(25,2,0)==USBPODS_UNSUPPORTED);
+    u32 current,saved;usbpods_settings_revisions(&current,&saved);assert(current!=saved);
+    write_fail=1;assert(usbpods_settings_flush()<0);
+    usbpods_settings_revisions(&current,&saved);assert(current!=saved);
+    write_fail=0;assert(!usbpods_settings_flush());
+    usbpods_settings_revisions(&current,&saved);assert(current==saved);
+    usbpods_settings_init();usbpods_settings_get(&cfg);assert(cfg.preferred_codec==4&&cfg.codec_dis==0x3c&&cfg.lhdc_rate==1);
+
+    /* Negotiation is independent of encoder START, preference and masks. */
+    sbc_t sbc={0};sbc.frequency=3;sbc.blocks=3;sbc.subbands=1;sbc.mode=3;sbc.bitpool=53;
+    assert(!usbpods_codec_negotiated(&sbc));
+    struct usbpods_audio_snapshot live;usbpods_codec_get(&live);
+    assert(live.codec==1&&live.rate==48000&&live.channels==2&&live.bitpool==53&&live.frame_samples==128);
+    assert(live.bitrate==357000&&live.fallback&&!live.active);
+    u32 g=live.generation;assert(!usbpods_codec_negotiated(&sbc));
+    usbpods_codec_get(&live);assert(live.generation==g);
+    assert(usbpods_settings_option(49,0,0)==0);assert(!usbpods_codec_negotiated(&sbc));
+    usbpods_codec_get(&live);assert(live.negotiation_preference==4&&live.fallback);
+    usbpods_codec_stream(1);usbpods_codec_stream(0);usbpods_codec_get(&live);assert(live.codec==1&&!live.active);
+    sbc.frequency=2;assert(!usbpods_codec_negotiated(&sbc));usbpods_codec_get(&live);assert(live.rate==44100&&live.generation>g);
+    assert(live.negotiation_preference==4&&live.fallback); /* Reconfigure on the same connection. */
+    assert(usbpods_settings_option(49,4,0)==0);
+    sbc.allocation=2;assert(usbpods_codec_negotiated(&sbc)<0);usbpods_codec_get(&live);assert(!live.codec&&!live.rate);
+    sbc.allocation=0;sbc.frequency=3;assert(!usbpods_codec_negotiated(&sbc));
+    peer.ready=peer.linked=peer.media_open=1;peer.channels=0x2004;
+    memcpy(peer.addr,old.slots[1].addr,6);strcpy(peer.name,old.slots[1].name);
+    peer.scan_count=1;peer.scan[0].rssi=-25;
+    memcpy(peer.scan[0].addr,peer.addr,6);strcpy(peer.scan[0].name,peer.name);
+    usbpods_codec_log(peer.name);
+    u8 buf[256];
+    assert(usbpods_control_get(5,buf,sizeof(buf))==80&&buf[0]==2&&buf[40]==1);
+    assert(!memcmp(buf+41,"\6\5\4\3\2\1",6)); /* native order is reversed ONCE */
+    assert(usbpods_control_get(8,buf,sizeof(buf))==241&&buf[0]==1);
+    assert(usbpods_control_get(12,buf,sizeof(buf))==16&&buf[0]==1&&buf[1]==3&&buf[2]==3);
+    assert((buf[5]&15)==0); /* no false AAC/LDAC/ELD/LHDC capability */
+    for(int id=3;id<=13;id++){
+        unsigned int full=usbpods_control_get(id,buf,sizeof(buf));assert(full);
+        for(unsigned int n=1;n<=full;n++){
+            memset(buf,0xa5,sizeof(buf));assert(usbpods_control_get(id,buf,n)==n);assert(buf[n]==0xa5);
+        }
+    }
+    assert(!usbpods_control_get(99,buf,256));
+
+    /* SET only copies to a bounded queue, with exact lengths and dedup. */
+    usbpods_control_reset();u8 cmd[8]={16,0,0,0,0,0,1,0};
+    irq=1;assert(usbpods_control_set(2,cmd,8)==USBPODS_PENDING);
+    assert(usbpods_control_set(2,cmd,8)==USBPODS_PENDING);
+    assert(usbpods_control_set(2,cmd,7)==USBPODS_INVALID);
+    assert(usbpods_control_set(11,cmd,8)==USBPODS_INVALID);assert(!bt_calls);
+    replay_during_execution=cmd;
+    irq=0;usbpods_control_tick();assert(bt_calls==1);get_ack(buf);assert(buf[1]==0&&buf[40]==1);
+    assert(usbpods_control_set(2,cmd,8)==USBPODS_OK);usbpods_control_tick();assert(bt_calls==1);
+    usbpods_control_reset();
+    for(int i=0;i<8;i++){cmd[6]=i+1;assert(usbpods_control_set(2,cmd,8)==USBPODS_PENDING);}
+    cmd[6]=9;assert(usbpods_control_set(2,cmd,8)==USBPODS_BUSY);
+    usbpods_control_tick();assert(bt_calls==5); /* drain budget is four */
+    usbpods_control_reset();usbpods_control_tick();assert(bt_calls==5); /* stale USB session dropped */
+    memset(cmd,0,8);cmd[0]=46;cmd[6]=12;assert(usbpods_control_set(2,cmd,8)==1);
+    usbpods_control_tick();get_ack(buf);assert(buf[1]==USBPODS_UNSUPPORTED&&buf[2]==46&&buf[40]==12);
+    cmd[0]=26;cmd[1]=50;cmd[6]=13;assert(usbpods_control_set(2,cmd,8)==1);
+    usbpods_control_tick();assert(applied_volume==50);get_ack(buf);assert(buf[32]!=buf[36]);
+    usbpods_settings_tick(NULL);get_ack(buf);assert(!memcmp(buf+32,buf+36,4));
+
+    cmd[0]=USBPODS_CMD_LHDC_RATE;cmd[1]=6;cmd[6]=16;
+    assert(usbpods_control_set(2,cmd,8)==USBPODS_PENDING);
+    usbpods_control_tick();get_ack(buf);
+    assert(buf[1]==USBPODS_INVALID&&buf[62]==USBPODS_LHDC_RATE_256);
+    cmd[1]=USBPODS_LHDC_RATE_1000;cmd[6]++;
+    assert(usbpods_control_set(2,cmd,8)==USBPODS_PENDING);
+    get_ack(buf);assert(buf[62]==USBPODS_LHDC_RATE_256);
+    usbpods_control_tick();get_ack(buf);
+    assert(buf[1]==USBPODS_OK&&buf[2]==USBPODS_CMD_LHDC_RATE&&buf[40]==17&&
+           buf[62]==USBPODS_LHDC_RATE_1000&&buf[63]==USBPODS_LHDC_RATE_1000&&buf[6]==USBPODS_CODEC_SBC);
+    usbpods_settings_tick(NULL);get_ack(buf);assert(!memcmp(buf+32,buf+36,4));
+    usbpods_settings_init();get_ack(buf);assert(buf[62]==USBPODS_LHDC_RATE_1000);
+
+    /* Exercise actual HID/EP0 setup handlers, not just report builders. */
+    struct usb_device_t device={0};
+    struct usb_ctrlrequest req={0xa1,1,0x303,2,41};
+    assert(usbpods_hid_setup(&device,&req)==1&&tx_size==41&&device.setup[0]==3&&device.setup[8]==1);
+    req.wLength=4;assert(usbpods_hid_setup(&device,&req)==1&&tx_size==4);
+    req.wValue=0x103;assert(usbpods_hid_setup(&device,&req)==1&&device.bsetup_phase==3);
+    req=(struct usb_ctrlrequest){0x21,9,0x302,2,9};
+    assert(usbpods_hid_setup(&device,&req)==1&&receive);
+    memset(rx,0,sizeof(rx));rx[0]=2;rx[1]=9;rx[2]=1;rx[7]=14;rx_size=9;irq=1;
+    assert(receive(&device,&req)==0&&key_calls==0);irq=0;usbpods_control_tick();assert(key_calls==1);
+    rx_size=8;assert(receive(&device,&req)==3);rx_size=9;rx[0]=3;assert(receive(&device,&req)==3);
+    req.wLength=8;assert(usbpods_hid_setup(&device,&req)==1&&device.bsetup_phase==3);
+    u8 desc[9];u32 itf=3;assert(usbpods_webusb_desc_config(1,desc,&itf)==9&&itf==4&&desc[2]==3&&desc[4]==0);
+    req=(struct usb_ctrlrequest){0xc1,16,3,3,256};vendor(&device,&req);
+    assert(tx_size==40&&device.setup[0]==1); /* WebUSB does NOT prepend ID */
+    req=(struct usb_ctrlrequest){0x41,17,2,3,8};vendor(&device,&req);
+    memset(rx,0,8);rx[0]=9;rx[1]=2;rx[6]=15;rx_size=8;irq=1;
+    assert(receive(&device,&req)==0&&key_calls==1);irq=0;usbpods_control_tick();assert(key_calls==2);
+    u32 desc_len;const u8 *report=usbpods_hid_report_descriptor(&desc_len);assert(desc_len<512&&report[6]==0x85&&report[7]==1);
+
+    char path[1024];int ids[]={3,4,5,6,8,12,13};
+    for(int i=0;i<7;i++){snprintf(path,sizeof(path),"%s/report-%d.bin",argv[1],ids[i]);save_fixture(path,ids[i]);}
+    usbpods_codec_clear();usbpods_codec_get(&live);assert(!live.codec&&!live.rate&&live.generation>g);
+    puts("PASS: v1/v2 migration, persisted codec/bitrate options/CRC/failure retry, final SBC state, "
+         "wire reports/MAC/short GET, bounded IRQ queue/replay/reset, unsupported commands, "
+         "HID ID/Feature/length checks and WebUSB EP0 payload");
+}
+"""
+fixtures = app / "tools" / "fixtures"
+fixtures.mkdir(exist_ok=True)
+with tempfile.TemporaryDirectory(prefix="usbpods-protocol-") as directory:
+    directory = Path(directory)
+    paths = []
+    for name in ("settings.c", "audio/codec.c", "usb/control.c", "usb/web_config.c"):
+        source = re.sub(r"^#include.*$", "", (app / name).read_text(), flags=re.M)
+        path = directory / (Path(name).stem + ".c")
+        path.write_text(preamble + header + source)
+        paths.append(str(path))
+    stubs = directory / "stubs.c"
+    stubs.write_text(preamble + header + tests)
+    exe = directory / "test.exe"
+    subprocess.run([compiler, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                    "-Wno-unused-parameter", "-Wno-sign-compare", "-I",
+                    str(app.parents[1] / "include_lib/media"), *paths, str(stubs),
+                    "-o", str(exe)], check=True)
+    subprocess.run([str(exe), str(fixtures)], check=True)

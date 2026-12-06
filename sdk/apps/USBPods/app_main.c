@@ -39,14 +39,21 @@ void app_default_event_handler(struct sys_event *event)
     case SYS_KEY_EVENT: {
         struct key_event *key = (struct key_event *)event->payload;
         if (key->value == KEY_POWER) {
+            struct usbpods_settings cfg;
+            usbpods_settings_get(&cfg);
             if (key->action == KEY_EVENT_CLICK) {
-                usbpods_console_input('/');
+                if (cfg.btn_mode == 1) usbpods_console_input('[');
+                else if (cfg.btn_mode == 3) usbpods_console_input('/');
             } else if (key->action == KEY_EVENT_DOUBLE_CLICK) {
-                struct usbpods_settings cfg;
-                usbpods_settings_get(&cfg);
                 usbpods_console_input(cfg.slot ? '1' : '2');
             } else if (key->action == KEY_EVENT_LONG) {
-                usbpods_console_input('p');
+                struct usbpods_bt_snapshot bt;
+                usbpods_bt_get(&bt);
+                if (bt.media_open) {
+                    if (cfg.btn_mode == 1) usbpods_console_input(']');
+                } else {
+                    usbpods_console_input('p');
+                }
             }
         }
         break;

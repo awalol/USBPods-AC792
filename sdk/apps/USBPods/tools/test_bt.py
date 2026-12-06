@@ -24,6 +24,9 @@ preamble = r"""
 typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
+typedef int spinlock_t;
+#define spin_lock(x) ((void)(x))
+#define spin_unlock(x) ((void)(x))
 struct sys_event { u16 type; u8 from, len; u8 payload[]; };
 struct bt_event { u8 event, args[7]; u32 value; };
 #define BIT(n) (1u << (n))
@@ -44,6 +47,7 @@ enum {
     USER_CTRL_WRITE_SCAN_DISABLE, USER_CTRL_WRITE_CONN_DISABLE,
     USER_CTRL_SEARCH_DEVICE, USER_CTRL_START_CONNEC_VIA_ADDR,
     USER_CTRL_PAIR,
+    USER_CTRL_READ_REMOTE_NAME,
     BT_STATUS_INIT_OK, BT_STATUS_FIRST_CONNECTED, BT_STATUS_ENCRY_COMPLETE,
     BT_STATUS_CONN_A2DP_CH, BT_STATUS_DISCON_A2DP_CH, BT_STATUS_FIRST_DISCONNECT,
     HCI_EVENT_USER_CONFIRMATION_REQUEST, HCI_EVENT_INQUIRY_COMPLETE,
@@ -62,6 +66,7 @@ static void delete_link_key(u8 *, u8);
 static int bt_a2dp_source_init(void *, u16, int);
 static void bt_set_emitter_pin_code_flag(u8);
 static void bt_inquiry_result_handle_register(u8 (*)(char *, u8, u8 *, u32, char));
+static void bt_read_remote_name_handle_register(void (*)(u8, u8 *, u8 *));
 static int gpio_set_pull_up(int, int);
 static int gpio_set_pull_down(int, int);
 static int gpio_set_die(int, int);
@@ -95,6 +100,8 @@ static int source_requests, dial_requests, remembered, media_starts, stops;
 static int native_a2dp_result;
 static int addressed_disconnects;
 static u8 (*inquiry_cb)(char *, u8, u8 *, u32, char);
+static void (*name_cb)(u8, u8 *, u8 *);
+static int name_requests;
 static const u8 test_addr[6] = {1, 2, 3, 4, 5, 6};
 static int os_taskq_post_type(const char *task, int type, int argc, int *argv) {
     assert(!strcmp(task, "btstack") && type == Q_CALLBACK && argc == 3);
@@ -104,6 +111,10 @@ static void lmp_set_sniff_establish_by_remote(u8 en) { assert(en == 1); }
 static void bt_emitter_set_enable_flag(u8 en) { native_emitter = en; }
 u8 bt_get_emitter_enable_flag(void) { return native_emitter; }
 static u32 bt_emitter_cmd_prepare(int cmd, u16 size, u8 *data) {
+    if (cmd == USER_CTRL_READ_REMOTE_NAME) {
+        assert(native_emitter && encrypted && size == 6 && !memcmp(data, test_addr, 6));
+        name_requests++;
+    }
     if (cmd == USER_CTRL_START_CONNEC_VIA_ADDR) {
         if (native_acl) return 5; /* The SDK rejects a second page at the ACL limit. */
         assert(native_emitter && size == 6 && !memcmp(data, test_addr, 6));
@@ -153,7 +164,19 @@ static void bt_set_emitter_pin_code_flag(u8 value) { assert(value == 0); }
 static void bt_inquiry_result_handle_register(u8 (*cb)(char *, u8, u8 *, u32, char)) {
     inquiry_cb = cb;
 }
+static void bt_read_remote_name_handle_register(void (*cb)(u8, u8 *, u8 *)) { name_cb = cb; }
 int a2dp_sbc_encoder_init(void *param) { assert(!param); stops++; return 0; }
+void *a2dp_sbc_encoder_get_param(u8 *addr) { return &native_config; }
+int usbpods_codec_negotiated(void *param) { return 0; }
+void usbpods_codec_log(const char *name) {}
+void usbpods_codec_get(struct usbpods_audio_snapshot *out) { memset(out, 0, sizeof(*out)); }
+void usbpods_codec_clear(void) {}
+void usbpods_control_tick(void) {}
+void usbpods_settings_clear_slot(u8 slot) { memset(&cfg.slots[slot], 0, sizeof(cfg.slots[slot])); }
+void usbpods_settings_swap(void) {
+    struct usbpods_slot old = cfg.slots[0]; cfg.slots[0] = cfg.slots[1]; cfg.slots[1] = old;
+    cfg.slot ^= 1;
+}
 void usbpods_settings_get(struct usbpods_settings *out) { *out = cfg; }
 void usbpods_settings_select(u8 slot) { cfg.slot = slot; }
 void usbpods_settings_clear(void) { memset(&cfg, 0, sizeof(cfg)); }
@@ -212,6 +235,14 @@ int main(void) {
     assert(source_requests == 0);
     emit(BT_EVENT_FROM_CON, BT_STATUS_ENCRY_COMPLETE, 0xaa);
     assert(encrypted && !channel_open && profile_due == 40);
+    assert(name_cb && name_requests == 1);
+    struct queued_peer_name *resolved = calloc(1, sizeof(*resolved));
+    memcpy(resolved->addr, test_addr, 6);
+    resolved->status = 4; /* SDK accepted the command, then the controller failed. */
+    peer_name_dispatch(resolved);
+    assert(!strcmp(peer_name, "MOONDROP EDGE 2") && !remembered);
+    request_peer_name();
+    assert(name_requests == 1); /* duplicate encryption notices don't query again */
     ticks = 39;
     profile_poll();
     assert(source_requests == 0);
@@ -230,7 +261,15 @@ int main(void) {
     assert(source_requests == 1 && native_emitter && profile_result == -1000);
     native_a2dp_result = 0;
     ticks = 100; profile_poll();
+    request_peer_name();
+    assert(name_requests == 1);
     ticks = 160; profile_poll();
+    request_peer_name();
+    assert(name_requests == 2);
+    resolved = calloc(1, sizeof(*resolved));
+    memcpy(resolved->addr, test_addr, 6);
+    strcpy(resolved->name, "MOONDROP EDGE 2");
+    peer_name_dispatch(resolved);
     ticks = 220; profile_poll();
     assert(source_requests == 3 && dial_requests == 1 && !remembered);
     ticks = 420; profile_poll();
@@ -247,7 +286,13 @@ int main(void) {
     assert(!channel_open && !remembered && !media_starts && source_requests == 4);
     native_channels |= A2DP_CH;
     profile_poll(); /* Channel polling catches a missing media event. */
-    assert(channel_open && remembered == 1 && media_starts == 1);
+    assert(channel_open && remembered == 1 && media_starts == 1 && name_requests == 2);
+    resolved = calloc(1, sizeof(*resolved));
+    memcpy(resolved->addr, test_addr, 6);
+    strcpy(resolved->name, "MOONDROP EDGE 2 renamed");
+    peer_name_dispatch(resolved);
+    assert(!strcmp(cfg.slots[0].name, "MOONDROP EDGE 2 renamed"));
+    remembered = 1; /* subsequent assertions track connection saves, not name refresh */
     assert(!memcmp(cfg.slots[0].addr, test_addr, 6));
     emit(BT_EVENT_FROM_CON, BT_STATUS_CONN_A2DP_CH, native_channels);
     profile_poll();
@@ -261,6 +306,31 @@ int main(void) {
     emit(BT_EVENT_FROM_HCI, HCI_EVENT_DISCONNECTION_COMPLETE, 0);
     assert(!linked && connecting && dial_requests == 2);
     assert(!encrypted && !profile_due && !channel_mask);
+    /* A manual web scan never silently pages the first result. */
+    native_acl = 0;
+    retry_enabled = 0;
+    next_action = 0;
+    after_disconnect();
+    assert(usbpods_bt_control(16, 0, 0) == USBPODS_OK);
+    int previous_dials = dial_requests;
+    assert(searching && scan_only);
+    assert(inquiry_cb("MOONDROP EDGE 2", 15, (u8 *)test_addr, 0x240404, -25) == 0);
+    assert(scan_count == 1 && searching && !waiting_candidate_page);
+    assert(usbpods_bt_control(1, 0, 0) == USBPODS_BUSY); /* scan-only is not a Page */
+    assert(dial_requests == previous_dials);
+    struct usbpods_bt_snapshot view;
+    usbpods_bt_get(&view);
+    assert(view.scan_count == 1 && view.scan[0].rssi == -25 && view.searching);
+    assert(usbpods_bt_control(15, 1, 0) == USBPODS_INVALID);
+    assert(usbpods_bt_control(15, 0, 0) == USBPODS_OK);
+    assert(waiting_candidate_page && pair_selected && !searching);
+    assert(usbpods_bt_control(13, 0, 0) == USBPODS_BUSY); /* slot swap cannot race pending Page */
+    assert(dial_requests == previous_dials);
+    assert(usbpods_bt_control(15, 0, 0) == USBPODS_OK);
+    emit(BT_EVENT_FROM_HCI, HCI_EVENT_INQUIRY_COMPLETE, 0);
+    assert(dial_requests == previous_dials + 1 && connecting);
+    assert(usbpods_bt_control(1, 0, 0) == USBPODS_OK);
+    assert(dial_requests == previous_dials + 1);
     puts("PASS: emitter page after inquiry, addressed AVDTP on encrypted ACL, "
          "Source role, pending-channel guard, bounded and manual retry, "
          "Source media readiness, save/START deduplication and addressed disconnect");

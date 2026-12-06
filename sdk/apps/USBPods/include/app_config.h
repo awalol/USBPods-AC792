@@ -279,6 +279,7 @@
 /* PCM is processed on btstack; USB callbacks only copy into a bounded ring. */
 #define USBPODS_PCM_BUFFER_BYTES           (16 * 1024)
 #define USBPODS_SETTINGS_ID                1
+#define USBPODS_WEB_CONFIG                 1
 
 
 #endif ///< APP_CONFIG_H

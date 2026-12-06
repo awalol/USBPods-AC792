@@ -3,6 +3,10 @@
 #include "usb/device/hid.h"
 #include "usb_config.h"
 #include "app_config.h"
+
+#ifndef USBPODS_WEB_CONFIG
+#define USBPODS_WEB_CONFIG 0
+#endif
 #include "circular_buf.h"
 
 #ifdef TCFG_USB_SLAVE_USER_HID
@@ -43,6 +47,13 @@ struct usb_hid_info {
 };
 
 static struct usb_hid_info *hid_info[USB_MAX_HW_NUM];
+
+#if USBPODS_WEB_CONFIG
+extern const u8 *usbpods_hid_report_descriptor(u32 *len);
+extern int usbpods_hid_setup(struct usb_device_t *, struct usb_ctrlrequest *);
+extern u32 usbpods_webusb_desc_config(usb_dev, u8 *, u32 *);
+extern void usbpods_control_reset(void);
+#endif
 
 #if (USB_MALLOC_ENABLE == 0)
 static struct usb_hid_info _hid_info[USB_MAX_HW_NUM];
@@ -265,6 +276,9 @@ static void hid_endpoint_init(struct usb_device_t *usb_device, u32 itf)
 
 static void hid_reset(struct usb_device_t *usb_device, u32 itf)
 {
+#if USBPODS_WEB_CONFIG
+    usbpods_control_reset();
+#endif
     const usb_dev usb_id = usb_device2id(usb_device);
     log_info("%s", __func__);
 #if USB_ROOT2
@@ -286,6 +300,11 @@ static u32 hid_recv_output_report(struct usb_device_t *usb_device, struct usb_ct
 
 static u32 hid_itf_hander(struct usb_device_t *usb_device, struct usb_ctrlrequest *req)
 {
+#if USBPODS_WEB_CONFIG
+    if (usbpods_hid_setup(usb_device, req)) {
+        return 0;
+    }
+#endif
     const usb_dev usb_id = usb_device2id(usb_device);
     u32 tx_len;
     u8 *tx_payload = usb_get_setup_buffer(usb_device);
@@ -401,7 +420,12 @@ u32 hid_desc_config(const usb_dev usb_id, u8 *ptr, u32 *cur_itf_num)
     ptr[USB_DT_INTERFACE_SIZE + 7] = LOBYTE(get_hid_report_desc_len(usb_id, 0));
     ptr[USB_DT_INTERFACE_SIZE + 8] = HIBYTE(get_hid_report_desc_len(usb_id, 0));
     *cur_itf_num = *cur_itf_num + 1;
+#if USBPODS_WEB_CONFIG
+    return sizeof(sHIDDescriptor) +
+           usbpods_webusb_desc_config(usb_id, ptr + sizeof(sHIDDescriptor), cur_itf_num);
+#else
     return sizeof(sHIDDescriptor);
+#endif
 }
 
 u32 hid_send_buf_async(const usb_dev usb_id, const u8 *buf, u32 len)
@@ -569,6 +593,11 @@ u32 hid_register(const usb_dev usb_id)
             hid_ep_out_dma[usb_id] = usb_alloc_ep_dmabuffer(usb_id, HID_EP_OUT, MAXP_SIZE_HIDOUT);
         }
     }
+#if USBPODS_WEB_CONFIG
+    u32 report_len;
+    const u8 *report = usbpods_hid_report_descriptor(&report_len);
+    hid_set_report_desc(usb_id, report, report_len);
+#endif
     return 0;
 __exit:
 #if USB_MALLOC_ENABLE
@@ -673,7 +702,7 @@ void hid_key_handler_send_one_packet(const usb_dev usb_id, u32 hid_key)
         return;
     }
 
-    if (usb_get_host_type(usb_id) == HOST_TYPE_IOS) {
+    if (USBPODS_WEB_CONFIG || usb_get_host_type(usb_id) == HOST_TYPE_IOS) {
         key_buf[0] = 0x01;
         key_buf[1] = LOBYTE(hid_key);
         key_buf[2] = HIBYTE(hid_key);

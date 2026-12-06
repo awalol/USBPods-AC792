@@ -1,8 +1,7 @@
 # USBPods-AC792
 
 USBPods 的杰理 AC7925BE 移植应用位于 [`sdk/apps/USBPods`](sdk/apps/USBPods/README.md)。
-板级配置沿用 DS5Dongle_AC7925B 的同一硬件。当前首版实现原生 USB → SBC A2DP Source，
-UAC1/UAC2 均通过编译和链接，实际硬件验证及高阶 codec 移植状态见应用说明。
+项目开发记录和验证结论集中在 [`references/`](references/README.md)。
 
 ```powershell
 & .\sdk\tools\utils\make.exe -C sdk -j4
@@ -353,12 +352,7 @@ make ac792n_wifi_camera -j`nproc`
 
 ### 8.4 常见编译错误
 
-| 错误提示 | 解决方法 |
-|---------|---------|
-| `clang: command not found` | 未安装杰理编译工具链，或环境变量未配置 |
-| `Too many open files` | Linux 下执行 `ulimit -n 8096` 增加文件描述符限制 |
-| `cannot find -lxxx` | 缺少对应的 `.a` 库文件，检查 `sdk/cpu/wl83/liba/` 与 `sdk/lib/` 目录 |
-| `undefined reference to ...` | 功能裁剪配置未包含对应模块，检查 `sdk/apps/common/config/` 下的配置 |
+编译错误处理方式见 [AC792 SDK 编译与开发流程常见问题](references/2026-12-06-ac792n-build-troubleshooting.md)。
 
 ---
 
@@ -409,27 +403,7 @@ sdk/apps/common/config/
 
 ## 十一、常见问题
 
-### 11.1 开发流程相关
-
-**Q: 如何创建自己的工程？**
-A: 复制 `sdk/apps/` 下最接近的方案工程，进入其 `board/wl83/` 目录，复制并修改与目标芯片型号最接近的 `board_develop_AC79xx.h`，调整引脚和外设配置即可。
-
-**Q: 不同芯片型号怎么选？**
-A: 参考 `doc/硬件资料/AC792N系列芯片选型表`，按封装、内存（DDR1/SDRAM/Flash）、摄像头路数、屏接口（MIPI/RGB）、以太网等需求选型。
-
-### 11.2 编译相关
-
-**Q: Windows 下编译报错 `make` 不是有效命令？**
-A: 使用 `sdk/make_prompt.bat` 进入预配置的命令行环境，该脚本已设置好 `make` 路径和环境变量。
-
-**Q: 如何加快编译速度？**
-A: 使用 `-j` 参数并行编译，如 `make ac792n_wifi_camera -j4`。
-
-### 11.3 调试技巧
-
-- **串口日志**：通过 `sdk/apps/common/config/log_config/` 配置日志输出等级和通道
-- **GPIO Debug**：利用空闲 GPIO 输出调试波形，测量时序
-- **更多问题**：请参考 [在线 FAQ 文档](https://doc.zh-jieli.com/AC792/zh-cn/wifi_video_master/index.html)
+开发流程、编译和调试常见问题见 [AC792 SDK 编译与开发流程常见问题](references/2026-12-06-ac792n-build-troubleshooting.md)。
 
 ---
 

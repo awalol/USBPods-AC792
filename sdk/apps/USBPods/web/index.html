@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>USBPods AC7925BE 配置</title>
+<style>
+:root{color-scheme:dark;font:16px system-ui;background:#10151d;color:#e4edf7}
+body{max-width:880px;margin:35px auto;padding:0 18px}h1{font-size:28px}h2{font-size:20px}
+section{border:1px solid #314054;border-radius:12px;padding:20px;margin:18px 0;background:#18212e}
+button,select{font:inherit;border:1px solid #46637d;border-radius:7px;padding:8px 12px;background:#22344a;color:inherit;margin:4px;cursor:pointer}
+button:disabled,select:disabled{opacity:.45;cursor:default}button:hover:enabled{background:#324d69}
+label{display:block;margin:12px 0}small,.muted{color:#a5b7c9}#message{white-space:pre-wrap;color:#9cdbdf;min-height:28px}
+table{border-collapse:collapse;width:100%}td,th{padding:10px;border-bottom:1px solid #314054;text-align:left}
+pre{white-space:pre-wrap;overflow-wrap:anywhere}input[type=range]{width:55%}.row{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+#lhdc-rate-row[hidden]{display:none}
+</style>
+<h1>USBPods · AC7925BE</h1>
+<p class="muted">通过 WebHID 或 WebUSB 配置。USB 音频可同时使用。Chrome / Edge，localhost 或 HTTPS。</p>
+<div class="row">
+<button id="open-hid" disabled>连接配置设备 · WebHID</button>
+<button id="open-usb" disabled>WebUSB</button>
+<button id="close" disabled>关闭配置连接</button>
+</div>
+<p id="message" role="status">正在加载 USBPods 配置页面…</p>
+<main id="device" hidden>
+<section>
+<h2>当前连接</h2>
+<p id="version"></p>
+<pre id="live"></pre>
+<button data-op="1">连接耳机</button><button data-op="2">断开耳机</button>
+<button data-op="9" data-value="1">播放 / 暂停</button>
+<button data-op="9" data-value="2">下一曲</button>
+<button data-op="9" data-value="3">上一曲</button>
+</section>
+<section>
+<h2>设备槽与扫描</h2>
+<label>默认槽 <select id="slot"><option value="1">槽 1</option><option value="2">槽 2</option></select></label>
+<div id="slots"></div>
+<button data-op="13">交换设备槽</button>
+<button id="scan" data-op="16">扫描耳机</button><button data-op="10">自动配对第一个音频设备</button>
+<p class="muted">扫描前先断开耳机。将耳机放入配对模式；扫描最多列出 4 个音频设备。</p>
+<div id="found"></div>
+</section>
+<section>
+<h2>音频协议</h2>
+<label>用户偏好 <select id="codec"><option value="0">自动 · SBC 回退</option></select></label>
+<label id="lhdc-rate-row" hidden>LHDC V5 目标码率 <select id="lhdc-rate"></select>
+<small>断开耳机后重连生效。耳机或蓝牙链路限制可能降低实际码率，见「当前连接」。</small></label>
+<table><thead><tr><th>协议</th><th>固件发送支持</th><th>原因</th></tr></thead><tbody id="codecs"></tbody></table>
+<p id="preference" class="muted"></p>
+<p class="muted">偏好与实际协商结果分别显示。不支持的 codec 不会向耳机声明。</p>
+</section>
+<section>
+<h2>设置</h2>
+<label><input id="boot" type="checkbox"> 上电连接默认槽</label>
+<label>连接方式 <select id="mode"><option value="1">手动 / 上电连接</option><option value="3">电脑开始播放时连接</option></select></label>
+<label>USB 软件音量 <input id="volume" type="range" min="0" max="100"><output id="volume-value"></output>%</label>
+<label>短按键功能 <select id="button-mode"><option value="1">短按音量加，长按音量减</option><option value="3">播放 / 暂停</option><option value="4">无</option></select></label>
+<button id="save">保存设置</button><span id="saved" class="muted"></span>
+<p class="muted">更改自动保存到设备。UAC1 / UAC2 由构建选择；当前 USB PCM 为 48 kHz、16 位、立体声。</p>
+</section>
+<section>
+<h2>升级</h2>
+<button id="update">进入杰理下载模式</button>
+<p>音频会停止，状态灯熄灭。进入下载模式后在仓库根目录运行：</p>
+<pre>&amp; .\sdk\tools\utils\make.exe -C sdk -j4 flash_ac792n_USBPods UAC=1</pre>
+</section>
+</main>
+<script>
+const statusMessage = document.getElementById("message");
+if (location.protocol === "file:") {
+  statusMessage.textContent = "请启动本地服务，再打开 http://localhost:8765/。\n"
+    + "在仓库根目录运行 python -m http.server 8765 --bind 127.0.0.1 --directory sdk/apps/USBPods/web";
+} else {
+  import("./app.js").catch(error => {
+    statusMessage.textContent = "配置页面加载失败。请确认本地服务运行正常，然后刷新页面。";
+    console.error(error);
+  });
+}
+</script>
+</html>

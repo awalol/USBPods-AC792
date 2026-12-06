@@ -249,6 +249,9 @@ c_SRC_FILES := \
 	../../../../apps/USBPods/usb/usb.c \
 	../../../../apps/USBPods/bt.c \
 	../../../../apps/USBPods/audio/audio.c \
+	../../../../apps/USBPods/audio/codec.c \
+	../../../../apps/USBPods/usb/control.c \
+	../../../../apps/USBPods/usb/web_config.c \
 	../../../../apps/USBPods/settings.c \
 	../../../../apps/USBPods/console.c \
 	../../../../apps/USBPods/status_led.c \
@@ -287,10 +290,15 @@ cxx_SRC_FILES :=
 
 # Native SBC is provided by this SDK's media.a.
 UAC ?= 1
+LHDC ?= 1
+BTSTACK_ORIGINAL := ../../../../cpu/wl83/liba/btstack.a
+BTSTACK := $(BTSTACK_ORIGINAL)
 ifeq ($(OS), Windows_NT)
 PYTHON ?= python
+OPT := $(TOOL_DIR)/opt.exe
 else
 PYTHON ?= python3
+OPT := $(TOOL_DIR)/opt
 endif
 ifeq ($(UAC),1)
 DEFINES += -DUSB_AUDIO_VERSION=0x10
@@ -298,6 +306,17 @@ else ifeq ($(UAC),2)
 DEFINES += -DUSB_AUDIO_VERSION=0x20
 else
 $(error UAC must be 1 or 2)
+endif
+
+ifeq ($(LHDC),1)
+LHDC_DIR := ../../../../apps/USBPods/third_party/lhdcv5
+LHDC_SOURCES := $(wildcard $(LHDC_DIR)/src/*.c)
+c_SRC_FILES += ../../../../apps/USBPods/audio/lhdc_source.c $(LHDC_SOURCES)
+INCLUDES += -I$(LHDC_DIR)/include
+DEFINES += -DUSBPODS_LHDC_SOURCE=1 -DLHDCV5_MAX_SAMPLE_RATE=48000
+BTSTACK := $(BUILD_DIR)/btstack-lhdc.a
+else ifneq ($(LHDC),0)
+$(error LHDC must be 0 or 1)
 endif
 
 # 链接参数
@@ -337,7 +356,7 @@ LFLAGS := \
 	../../../../cpu/wl83/liba/common_lib.a \
 	../../../../cpu/wl83/liba/wl_rf_common.a \
 	../../../../cpu/wl83/liba/btctrler.a \
-	../../../../cpu/wl83/liba/btstack.a \
+	$(BTSTACK) \
 	../../../../cpu/wl83/liba/crypto_toolbox_Osize.a \
 	../../../../cpu/wl83/liba/lib_ccm_aes.a \
 	../../../../cpu/wl83/liba/update.a \
@@ -406,7 +425,15 @@ endif
 $(OBJS): Makefile ../../../../apps/USBPods/board/wl83/.uac-config
 
 ../../../../apps/USBPods/board/wl83/.uac-config: force_build_stamp
-	$(QUITE) $(PYTHON) ../../tools/build_config.py $(UAC)
+	$(QUITE) $(PYTHON) ../../tools/build_config.py $(UAC) $(LHDC)
+
+ifeq ($(LHDC),1)
+$(BUILD_DIR)/btstack-lhdc.a: $(BTSTACK_ORIGINAL) ../../tools/extend_lhdc_btstack.py
+	$(info +EXTEND $<)
+	$(QUITE) $(PYTHON) ../../tools/extend_lhdc_btstack.py $< $@ $(AR) $(OPT)
+
+$(addprefix $(BUILD_DIR)/,$(LHDC_SOURCES:$(ROOT_PREFIX)/%.c=%.c.o)): CFLAGS += -fwrapv
+endif
 
 # app_main 会打印 __DATE__/__TIME__，增量构建时也需要刷新编译日期和时间。
 $(BUILD_DIR)/apps/USBPods/app_main.c.o: force_build_stamp
@@ -430,13 +457,13 @@ clean:
 
 
 ifeq ($(LINK_AT), 1)
-$(OUT_ELF): $(OBJS)
+$(OUT_ELF): $(OBJS) $(BTSTACK)
 	$(info +LINK $@)
 	$(shell $(MKDIR) $(@D))
 	$(file >$(OBJ_FILE), $(OBJS))
 	$(QUITE) $(LD) -o $(OUT_ELF) @$(OBJ_FILE) $(LFLAGS) $(LIBPATHS) $(LIBS)
 else
-$(OUT_ELF): $(OBJS)
+$(OUT_ELF): $(OBJS) $(BTSTACK)
 	$(info +LINK $@)
 	$(shell $(MKDIR) $(@D))
 	$(QUITE) $(LD) -o $(OUT_ELF) $(OBJS) $(LFLAGS) $(LIBPATHS) $(LIBS)

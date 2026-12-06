@@ -1,0 +1,19 @@
+# 参考资料与调查报告
+
+调查结论、故障分析和验证结果集中记录在本目录。较晚日期或明确标注为 follow-up 的报告记录后续状态，较早报告保留当时的历史结论。
+
+## AC792 SDK
+
+- [编译与开发流程常见问题](2026-12-06-ac792n-build-troubleshooting.md)：从仓库根 README 的编译错误和常见问题条目迁出的处理说明。
+
+## USBPods AC7925BE
+
+- [网页不能从本地文件打开设备](2026-12-06-usbpods-web-open-device.md)：记录双击 `index.html` 后 JavaScript 模块被浏览器 CORS 策略拦截的原因、页面提示修复和本地 HTTP 验证。
+- [A2DP Source 连接故障修复](2026-12-06-ac7925be-a2dp-source-fix.md)：记录最初的 SBC Source 建链问题、SDK 接口审计及 EDGE 2 上板证据。
+- [codec、网页配置与持久化报告](2026-12-06-ac7925be-codecs-web-config.md)：记录当时的 codec 能力审计、网页协议、首次 VM 地址覆盖和 Windows HID 验证。该报告是 LHDC Source 移植前的历史状态。
+- [构建与板级配置记录](2026-12-06-ac7925be-build-and-board.md)：记录板级配置来源、构建入口及共享输出文件的注意事项。
+- [静默时反复收到 LMP_SNIFF_REQ](2026-12-06-ac7925be-sniff-request.md)：记录耳机 Sniff 请求被控制器策略拒绝的源码审计及验证边界。
+- [VM 地址覆盖与修复记录](2026-12-06-ac7925be-vm-layout-follow-up.md)：记录首次 VM 数据丢失原因、固定地址配置和重刷后的持久化验证。
+- [音频 codec 移植与验证状态](2026-12-06-ac7925be-codec-follow-up.md)：记录 README 后续阶段报告的 LHDC V5 Source 移植、性能测量、当前支持范围及验证边界。
+- [LHDC V5 网页码率设置](2026-12-06-ac7925be-lhdc-web-rate.md)：记录 USBPods 网页 256/400 kbps 目标设置、持久化迁移、AVDTP 选档及本轮验证边界。
+- [LHDC V5 扩展至 1000 kbps](2026-12-07-ac7925be-lhdc-high-rates.md)：记录 500、900 和 1000 kbps 的协议映射、主机解码和 EDGE 2 板端结果。

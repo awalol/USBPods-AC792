@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import re
 
 app = Path(__file__).resolve().parents[1]
 sdk = app.parents[1]
@@ -15,6 +16,7 @@ if not compiler:
     raise SystemExit("A host C compiler is required")
 
 source = (app / "audio/audio.c").read_text()
+source += "\n" + (app / "audio/codec.c").read_text()
 for header in ("app_config.h", "system/includes.h", "system/spinlock.h", "usbpods.h"):
     source = source.replace(f'#include "{header}"', "")
 
@@ -30,13 +32,26 @@ typedef uint32_t u32;
 typedef int16_t s16;
 typedef int32_t s32;
 typedef int spinlock_t;
+struct sys_event;
 #define spin_lock(x) ((void)(x))
 #define spin_unlock(x) ((void)(x))
 #define MIN(a,b) ((a) < (b) ? (a) : (b))
 #define USBPODS_PCM_BUFFER_BYTES (16 * 1024)
+#define BIT(n) (1u << (n))
+#define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
 """
 
+header = re.sub(r'^#include.*$', '', (app / "include/usbpods.h").read_text(), flags=re.M)
+
 tests = r"""
+void usbpods_settings_get(struct usbpods_settings *out) {
+    memset(out, 0, sizeof(*out));
+    out->usb_volume = 100;
+}
+void usbpods_bt_get(struct usbpods_bt_snapshot *out) {
+    memset(out, 0, sizeof(*out));
+    strcpy(out->name, "test headphones");
+}
 static int mtu = 754;
 static int fail_on_call;
 static int send_calls;
@@ -89,6 +104,7 @@ static void reset_test(int frequency, int blocks, int subbands, int mono) {
     mtu = 754;
     stub_frame_len = 120;
     usbpods_audio_volume(100, 100);
+    usbpods_audio_software_volume(100);
     usbpods_audio_usb_format(48000, 2, 16, 1);
     assert(a2dp_sbc_encoder_init(&cfg) == 0);
 }
@@ -138,6 +154,19 @@ int main(void) {
     usbpods_audio_rx(NULL, input, sizeof(input));
     usbpods_audio_pump(NULL);
     assert(last_pcm_sample == 500);
+    usbpods_audio_usb_format(48000, 2, 16, 1); /* discard earlier partial frame */
+    expected_timestamp = 0;
+    usbpods_audio_software_volume(50);
+    usbpods_audio_rx(NULL, input, sizeof(input));
+    usbpods_audio_pump(NULL);
+    assert(last_pcm_sample == 250); /* host volume and persistent USB gain compose */
+    usbpods_audio_usb_format(48000, 2, 16, 1);
+    expected_timestamp = 0;
+    usbpods_audio_software_volume(0);
+    usbpods_audio_rx(NULL, input, sizeof(input));
+    usbpods_audio_pump(NULL);
+    assert(last_pcm_sample == 0);
+    usbpods_audio_software_volume(100);
     u32 before = write_pos;
     usbpods_audio_rx(NULL, input, 3);
     assert(write_pos == before && malformed_packets == 1);
@@ -177,7 +206,7 @@ int main(void) {
 with tempfile.TemporaryDirectory(prefix="usbpods-audio-test-") as directory:
     directory = Path(directory)
     test_c = directory / "test.c"
-    test_c.write_text(preamble + source + tests)
+    test_c.write_text(preamble + header + source + tests)
     executable = directory / "test.exe"
     subprocess.run([compiler, "-std=c11", "-O2", "-Wall", "-Wextra",
                     "-Wno-unused-parameter", "-I", str(app / "audio"),

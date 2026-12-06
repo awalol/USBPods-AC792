@@ -45,6 +45,7 @@ static int queued_callbacks;
 static int pending_callback;
 static int queue_fail;
 static int settings_saved;
+static int save_error;
 static int mask_entered;
 static int write_error;
 static int os_mutex_create(OS_MUTEX *lock);
@@ -59,7 +60,7 @@ static int dev_close(void *device);
 static void udelay(unsigned int usec);
 static int gpio_direction_output(int pin, int level);
 static int os_taskq_post_type(const char *task, int type, int argc, int *argv);
-static void usbpods_settings_tick(void *arg);
+static int usbpods_settings_flush(void);
 void usbpods_sdk_mask_usb_update(void);
 """
 
@@ -132,9 +133,11 @@ static int os_taskq_post_type(const char *task, int type, int argc, int *argv) {
     queued_callbacks++;
     return 0;
 }
-static void usbpods_settings_tick(void *arg) {
-    assert(!irq_context && inhibited && gpio_low && !device_open);
+static int usbpods_settings_flush(void) {
+    assert(!irq_context);
+    if (save_error) return -1;
     settings_saved++;
+    return 0;
 }
 void usbpods_sdk_mask_usb_update(void) {
     assert(!irq_context && settings_saved && inhibited && gpio_low && !device_open);
@@ -165,13 +168,19 @@ int main(void) {
     assert(!mask_entered && !settings_saved); /* No blocking LED work in USB IRQ. */
     irq_context = 0;
     pending_callback = 0;
+    save_error = 1;
+    update_enter(NULL);
+    assert(!mask_entered && !inhibited && !update_queued && frame_count == 4);
+    save_error = 0;
+    go_mask_usb_updata();
+    assert(queued_callbacks == 2);
     update_enter(NULL);
     assert(frame_count == 5 && latch_count == 5);
     assert(mask_entered == 1 && settings_saved == 1 && gpio_low);
     usbpods_led_set(1);
     usbpods_led_set(0);
     go_mask_usb_updata();
-    assert(frame_count == 5 && queued_callbacks == 1); /* Cannot relight during update. */
+    assert(frame_count == 5 && queued_callbacks == 2); /* Cannot relight during update. */
     puts("PASS: GRB frame, synchronous LEDC, latch-before-close, unchanged-state "
          "deduplication, IRQ deferral, queue retry, update black frame and relight inhibition");
     return 0;

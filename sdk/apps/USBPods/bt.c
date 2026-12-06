@@ -6,6 +6,7 @@
 #include "event/bt_event.h"
 #include "hci_event.h"
 #include "gpio.h"
+#include "system/spinlock.h"
 #include "usbpods.h"
 
 static u8 ready;
@@ -35,7 +36,19 @@ static u32 retry_at;
 static u32 page_started;
 static u32 ticks;
 static volatile u8 pump_queued;
+static spinlock_t snapshot_lock;
+static struct usbpods_bt_snapshot snapshot;
+static struct usbpods_scan_entry scan_results[USBPODS_SCAN_COUNT];
+static u8 scan_count;
+static u8 scan_only;
+static u8 name_attempts;
+static u8 name_resolved;
+static u32 name_requested_at;
+static int control_result;
+static u32 logged_generation;
+static u8 logged_media_open;
 extern int a2dp_sbc_encoder_init(void *param);
+extern void *a2dp_sbc_encoder_get_param(u8 *addr);
 
 /* Internal exports from the bundled WL83 btstack.a. The public command API
  * cannot select both an ACL by address and the emitter role before AVDTP opens. */
@@ -55,10 +68,17 @@ extern u8 l2cap_search_channel_exist_via_psm(u16 psm);
 #define PROFILE_RETRY_TICKS 60  /* 3 seconds; bt_tick runs every 50 ms. */
 #define PROFILE_TIMEOUT_TICKS 400
 #define PROFILE_ATTEMPTS_MAX 3
+#define NAME_RETRY_TICKS 100   /* 5 seconds to allow the controller to reply. */
+#define NAME_ATTEMPTS_MAX 2
 
 struct queued_bt_event {
     u8 from;
     struct bt_event event;
+};
+struct queued_peer_name {
+    u8 status;
+    u8 addr[6];
+    char name[USBPODS_NAME_LEN];
 };
 
 static int bt_post(void (*callback)(void *), void *arg)
@@ -72,6 +92,35 @@ static void connect_slot(void);
 static void cancel_search(void);
 
 static void dial_peer(void);
+static void request_peer_name(void);
+
+static void publish_snapshot(void)
+{
+    spin_lock(&snapshot_lock);
+    snapshot.ready = ready;
+    snapshot.linked = linked;
+    snapshot.connecting = connecting || waiting_candidate_page;
+    snapshot.searching = searching;
+    snapshot.disconnecting = disconnecting;
+    snapshot.media_open = channel_open;
+    memcpy(snapshot.addr, peer, sizeof(peer));
+    memcpy(snapshot.name, peer_name, sizeof(peer_name));
+    snapshot.scan_count = scan_count;
+    memcpy(snapshot.scan, scan_results, sizeof(scan_results));
+    snapshot.last_result = control_result ? control_result : profile_result;
+    snapshot.channels = channel_mask;
+    snapshot.profile_timeout = profile_timed_out;
+    snapshot.profile_attempts = profile_attempts;
+    snapshot.encrypted = encrypted;
+    spin_unlock(&snapshot_lock);
+}
+
+void usbpods_bt_get(struct usbpods_bt_snapshot *out)
+{
+    spin_lock(&snapshot_lock);
+    *out = snapshot;
+    spin_unlock(&snapshot_lock);
+}
 
 static void source_role_enable(void)
 {
@@ -103,12 +152,87 @@ static void acl_connected(const u8 *addr)
     cancel_search();
 }
 
+static void peer_name_dispatch(void *arg)
+{
+    struct queued_peer_name *result = arg;
+    if (!result->status && result->name[0]) {
+        for (int i = 0; i < scan_count; i++) {
+            if (!memcmp(scan_results[i].addr, result->addr, 6)) {
+                snprintf(scan_results[i].name, sizeof(scan_results[i].name), "%.*s",
+                         (int)sizeof(scan_results[i].name) - 1, result->name);
+            }
+        }
+        publish_snapshot();
+    }
+    if (!linked || disconnecting || memcmp(result->addr, peer, 6)) {
+        free(result);
+        return; /* Late responses must not rename a different connection. */
+    }
+    if (result->status || !result->name[0]) {
+        printf("USBPods: remote name unavailable: status=0x%x\n", result->status);
+        free(result);
+        return;
+    }
+    name_resolved = 1;
+    snprintf(peer_name, sizeof(peer_name), "%s", result->name);
+    struct usbpods_settings cfg;
+    usbpods_settings_get(&cfg);
+    for (int i = 0; i < USBPODS_SLOT_COUNT; i++) {
+        if (usbpods_slot_valid(&cfg.slots[i]) && !memcmp(cfg.slots[i].addr, peer, 6) &&
+            strcmp(cfg.slots[i].name, peer_name)) {
+            usbpods_settings_remember(i, peer, peer_name);
+        }
+    }
+    publish_snapshot();
+    printf("USBPods: remote name resolved: %s\n", peer_name);
+    if (channel_open) usbpods_codec_log(peer_name);
+    free(result);
+}
+
+static void peer_name_result(u8 status, u8 *addr, u8 *name)
+{
+    if (!addr) return;
+    struct queued_peer_name *result = calloc(1, sizeof(*result));
+    if (!result) {
+        puts("USBPods: remote name event allocation failed\n");
+        return;
+    }
+    result->status = status;
+    memcpy(result->addr, addr, 6);
+    if (!status && name) {
+        unsigned int len = 0;
+        while (len < sizeof(result->name) - 1 && name[len]) len++;
+        memcpy(result->name, name, len);
+    }
+    if (bt_post(peer_name_dispatch, result)) {
+        free(result);
+        puts("USBPods: remote name event queue full\n");
+    }
+}
+
+static void request_peer_name(void)
+{
+    if (!linked || !encrypted || disconnecting || name_resolved ||
+        name_attempts >= NAME_ATTEMPTS_MAX ||
+        (name_attempts && ticks - name_requested_at < NAME_RETRY_TICKS) ||
+        !btstack_get_conn_device(peer)) return;
+    /* Address is an explicit six-byte command argument. Keep the emitter
+     * command flag even when the library has not selected a Source channel. */
+    name_attempts++;
+    name_requested_at = ticks;
+    u32 result = bt_emitter_cmd_prepare(USER_CTRL_READ_REMOTE_NAME, 6, peer);
+    if (result) {
+        printf("USBPods: remote name request failed: 0x%x\n", result);
+    }
+}
+
 static void a2dp_connected(void)
 {
     if (channel_open || disconnecting) {
         return;
     }
     channel_open = linked = 1;
+    channel_mask = A2DP_SOURCE_MEDIA_CHANNELS;
     connecting = 0;
     retries = 0; /* An ACL alone is not a successful audio connection. */
     profile_due = 0;
@@ -122,8 +246,27 @@ static void a2dp_connected(void)
         usbpods_settings_remember(pair_slot, peer, peer_name);
         pair_selected = 0;
     }
-    bt_emitter_send_media_toggle(peer, playback);
     puts("USBPods: A2DP Source connected\n");
+    /* OPEN's accepted configuration exists before host playback/START.
+     * This getter is audited in the bundled library, never called before
+     * successful bt_a2dp_source_init and Source media readiness. */
+#if USBPODS_LHDC_SOURCE
+    u32 lhdc_bitrate = usbpods_lhdc_source_bitrate(peer);
+    if (lhdc_bitrate) {
+        usbpods_codec_negotiated_lhdc(lhdc_bitrate);
+    } else
+#endif
+    {
+        usbpods_codec_negotiated(a2dp_sbc_encoder_get_param(peer));
+    }
+    publish_snapshot();
+    request_peer_name();
+    usbpods_codec_log(peer_name);
+    struct usbpods_audio_snapshot live;
+    usbpods_codec_get(&live);
+    logged_generation = live.generation;
+    logged_media_open = 1;
+    bt_emitter_send_media_toggle(peer, playback);
 }
 
 static void profile_connect(void)
@@ -192,12 +335,17 @@ static void after_disconnect(void)
 {
     linked = connecting = disconnecting = channel_open = 0;
     encrypted = profile_attempts = profile_timed_out = 0;
+    name_attempts = name_resolved = 0;
     channel_mask = 0;
     profile_due = 0;
     waiting_inquiry_cancel = 0;
     waiting_candidate_page = 0;
     pair_selected = 0;
     a2dp_sbc_encoder_init(NULL);
+    usbpods_codec_clear();
+    logged_media_open = 0;
+    memset(peer, 0, sizeof(peer));
+    memset(peer_name, 0, sizeof(peer_name));
     u8 action = next_action;
     next_action = 0;
     if (action == 'p') {
@@ -227,7 +375,12 @@ static void disconnect_peer(u8 action)
         /* A connected Source is excluded from the SDK's receiver-default
          * selection. Address both commands to the peer explicitly. */
         bt_cmd_prepare_for_addr(peer, USER_CTRL_CONNECTION_CANCEL, 0, NULL);
-        bt_cmd_prepare_for_addr(peer, USER_CTRL_DISCONNECTION_HCI, 0, NULL);
+        control_result = bt_cmd_prepare_for_addr(peer, USER_CTRL_DISCONNECTION_HCI, 0, NULL);
+        if (control_result) {
+            disconnecting = 0;
+            next_action = 0;
+            printf("USBPods: disconnect command failed: %d\n", control_result);
+        }
     } else if (was_searching) {
         /* Inquiry cancellation is asynchronous. Starting another inquiry
          * before its completion can make the controller reject the new scan. */
@@ -247,12 +400,15 @@ static void start_pairing(void)
     usbpods_settings_get(&cfg);
     pair_slot = cfg.slot;
     pair_selected = 0;
+    scan_count = 0;
+    memset(scan_results, 0, sizeof(scan_results));
     u8 length = 10; /* 12.8 seconds, same as the SDK emitter example. */
     source_role_enable();
     bt_cmd_prepare(USER_CTRL_WRITE_SCAN_DISABLE, 0, NULL);
     bt_cmd_prepare(USER_CTRL_WRITE_CONN_DISABLE, 0, NULL);
     searching = 1;
-    if (bt_cmd_prepare(USER_CTRL_SEARCH_DEVICE, 1, &length)) {
+    control_result = bt_cmd_prepare(USER_CTRL_SEARCH_DEVICE, 1, &length);
+    if (control_result) {
         searching = 0;
         puts("USBPods: inquiry command failed\n");
     } else {
@@ -267,6 +423,22 @@ static u8 inquiry_result(char *name, u8 name_len, u8 *addr, u32 dev_class, char 
     if (!searching || linked || connecting || disconnecting ||
         waiting_candidate_page || (dev_class & 0x1f00) != 0x0400) {
         return 0;
+    }
+    unsigned int index;
+    for (index = 0; index < scan_count; index++) {
+        if (!memcmp(scan_results[index].addr, addr, 6)) break;
+    }
+    if (index < USBPODS_SCAN_COUNT) {
+        if (index == scan_count) scan_count++;
+        struct usbpods_scan_entry *entry = &scan_results[index];
+        memcpy(entry->addr, addr, 6);
+        entry->rssi = rssi;
+        memset(entry->name, 0, sizeof(entry->name));
+        if (name) memcpy(entry->name, name, MIN(name_len, sizeof(entry->name) - 1));
+    }
+    publish_snapshot();
+    if (scan_only) {
+        return 0; /* Web scans collect candidates; the host selects one. */
     }
     unsigned int len = MIN(name_len, sizeof(peer_name) - 1);
     memset(peer_name, 0, sizeof(peer_name));
@@ -285,6 +457,7 @@ static u8 inquiry_result(char *name, u8 name_len, u8 *addr, u32 dev_class, char 
     searching = 0;
     waiting_candidate_page = pair_selected = 1;
     printf("USBPods: found %s (RSSI %d), waiting for inquiry cancel\n", peer_name, rssi);
+    publish_snapshot();
     /* Do not let hci_vendor.c.o use bt_cmd_prepare(START_CONNEC_VIA_ADDR):
      * its receiver command flag selects Audio Source instead of Audio Sink.
      * Page through the emitter API after INQUIRY_COMPLETE instead. */
@@ -297,6 +470,7 @@ static void dial_peer(void)
     connecting = 1;
     page_started = ticks;
     u32 result = bt_emitter_cmd_prepare(USER_CTRL_START_CONNEC_VIA_ADDR, 6, peer);
+    control_result = result;
     printf("USBPods: emitter page %s: result=0x%x\n", peer_name, result);
     if (result) {
         connecting = 0;
@@ -313,6 +487,7 @@ static void connect_slot(void)
     usbpods_settings_get(&cfg);
     struct usbpods_slot *slot = &cfg.slots[cfg.slot];
     if (!usbpods_slot_valid(slot)) {
+        scan_only = 0;
         start_pairing();
         return;
     }
@@ -324,9 +499,16 @@ static void connect_slot(void)
 static void playback_dispatch(void *arg)
 {
     playback = (u32)arg != 0;
+    struct usbpods_settings cfg;
+    usbpods_settings_get(&cfg);
+    if (playback && cfg.connmode == 3 && !linked && !connecting && !searching &&
+        !disconnecting && !waiting_candidate_page) {
+        connect_slot();
+    }
     if (channel_open) {
         bt_emitter_send_media_toggle(peer, playback);
     }
+    publish_snapshot();
 }
 
 void usbpods_bt_playback(u8 enabled)
@@ -342,6 +524,7 @@ static void command_dispatch(void *arg)
     struct usbpods_settings cfg;
     switch (command) {
     case 'p':
+        scan_only = 0;
         disconnect_peer('p');
         break;
     case 'c':
@@ -376,6 +559,111 @@ static void command_dispatch(void *arg)
     default:
         break;
     }
+    publish_snapshot();
+}
+
+/* Called ONLY by the bounded USB command drain on btstack. */
+int usbpods_bt_control(u8 command, u8 value, u8 extra)
+{
+    struct usbpods_settings cfg;
+    usbpods_settings_get(&cfg);
+    if (!ready) return USBPODS_NOT_READY;
+    control_result = 0;
+    switch (command) {
+    case 1: /* CONNECT: repeated clicks do not restart an active page. */
+        if (disconnecting || searching) return USBPODS_BUSY;
+        if (channel_open || connecting || waiting_candidate_page) return USBPODS_OK;
+        command_dispatch((void *)(u32)'c');
+        break;
+    case 2:
+        if (!disconnecting) disconnect_peer(0);
+        break;
+    case 3: /* Select slot and connect. DEFAULT only changes selection. */
+    case 11:
+        if (value < 1 || value > 2) return USBPODS_INVALID;
+        if (disconnecting) return USBPODS_BUSY;
+        if (cfg.slot == value - 1 && (connecting || channel_open)) return USBPODS_OK;
+        usbpods_settings_select(value - 1);
+        disconnect_peer('c');
+        break;
+    case 12:
+        if (value < 1 || value > 2) return USBPODS_INVALID;
+        usbpods_settings_select(value - 1);
+        break;
+    case 13:
+        if (linked || connecting || searching || disconnecting || waiting_candidate_page) return USBPODS_BUSY;
+        usbpods_settings_swap();
+        break;
+    case 14:
+        if (value < 1 || value > 2) return USBPODS_INVALID;
+        if (usbpods_slot_valid(&cfg.slots[value - 1])) {
+            delete_link_key(cfg.slots[value - 1].addr, 0);
+            if ((linked || connecting) && !memcmp(peer, cfg.slots[value - 1].addr, 6)) {
+                disconnect_peer(0);
+            }
+            usbpods_settings_clear_slot(value - 1);
+        }
+        break;
+    case 16:
+        if (searching && scan_only) return USBPODS_OK;
+        if (linked || connecting || searching || disconnecting || waiting_candidate_page)
+            return USBPODS_BUSY;
+        scan_only = 1;
+        start_pairing();
+        break;
+    case 10:
+        if (searching || connecting || waiting_candidate_page || disconnecting) return USBPODS_BUSY;
+        scan_only = 0;
+        if (value == 1 || value == 2) usbpods_settings_select(value - 1);
+        disconnect_peer('p');
+        break;
+    case 15: {
+        if (value >= scan_count) return USBPODS_INVALID;
+        /* A retry after successful selection must not replace the peer. */
+        if (connecting || waiting_candidate_page || channel_open) {
+            return !memcmp(peer, scan_results[value].addr, 6) ? USBPODS_OK : USBPODS_BUSY;
+        }
+        if (linked || disconnecting) return USBPODS_BUSY;
+        struct usbpods_scan_entry entry = scan_results[value];
+        memcpy(peer, entry.addr, 6);
+        snprintf(peer_name, sizeof(peer_name), "%s", entry.name);
+        pair_slot = cfg.slot;
+        pair_selected = 1;
+        if (searching) {
+            control_result = bt_emitter_cmd_prepare(USER_CTRL_INQUIRY_CANCEL, 0, NULL);
+            if (control_result) {
+                pair_selected = 0;
+                return USBPODS_FAILED;
+            }
+            searching = 0;
+            waiting_candidate_page = 1;
+        } else {
+            dial_peer();
+        }
+        break;
+    }
+    case 28: /* Lite port's saved list has the same two-slot ownership. */
+    case 29:
+    case 30: {
+        u8 slots[2], count = 0;
+        for (int i = 0; i < 2; i++) {
+            if (usbpods_slot_valid(&cfg.slots[i])) slots[count++] = i;
+        }
+        if (value >= count) return command == 29 ? USBPODS_OK : USBPODS_INVALID;
+        u8 source = slots[value];
+        if (command == 29) return usbpods_bt_control(14, source + 1, 0);
+        if (command == 30) return usbpods_bt_control(3, source + 1, 0);
+        if (extra < 1 || extra > 2) return USBPODS_INVALID;
+        if (linked || connecting || searching || disconnecting || waiting_candidate_page) return USBPODS_BUSY;
+        if (source != extra - 1) usbpods_settings_swap();
+        usbpods_settings_select(extra - 1);
+        break;
+    }
+    case 4: command_dispatch((void *)(u32)'r'); break;
+    default: return USBPODS_UNSUPPORTED;
+    }
+    publish_snapshot();
+    return control_result ? USBPODS_FAILED : USBPODS_OK;
 }
 
 void usbpods_bt_command(u8 command)
@@ -427,13 +715,19 @@ static void event_dispatch(void *arg)
             ready = 1;
             int result = bt_a2dp_source_init(NULL, 0, 1);
             printf("USBPods: A2DP Source init result=%d\n", result);
+            if (result < 0) {
+                ready = 0;
+                control_result = result;
+                break;
+            }
             source_role_enable();
             bt_set_emitter_pin_code_flag(0);
             bt_inquiry_result_handle_register(inquiry_result);
+            bt_read_remote_name_handle_register(peer_name_result);
             struct usbpods_settings cfg;
             usbpods_settings_get(&cfg);
             retry_enabled = cfg.boot_connect;
-            if (cfg.boot_connect) {
+            if (cfg.boot_connect && cfg.connmode != 3) {
                 connect_slot();
             }
             break;
@@ -444,6 +738,7 @@ static void event_dispatch(void *arg)
         case BT_STATUS_ENCRY_COMPLETE:
             acl_connected(NULL);
             encrypted = 1;
+            request_peer_name();
             if (!channel_open && !profile_attempts) {
                 profile_due = ticks + 20; /* Allow 1 second for native profile setup. */
             }
@@ -456,6 +751,8 @@ static void event_dispatch(void *arg)
         case BT_STATUS_DISCON_A2DP_CH:
             channel_open = 0;
             a2dp_sbc_encoder_init(NULL);
+            usbpods_codec_clear();
+            logged_media_open = 0;
             if (linked && !disconnecting) {
                 profile_wait_begin();
             }
@@ -465,6 +762,8 @@ static void event_dispatch(void *arg)
              * Processing it twice can cancel a new slot connection. */
             channel_open = 0;
             a2dp_sbc_encoder_init(NULL);
+            usbpods_codec_clear();
+            logged_media_open = 0;
             break;
         default:
             break;
@@ -502,6 +801,7 @@ static void event_dispatch(void *arg)
             break;
         }
     }
+    publish_snapshot();
     free(queued);
 }
 
@@ -526,6 +826,7 @@ void usbpods_bt_event(struct sys_event *event)
 static void tick_dispatch(void *unused)
 {
     ticks++;
+    usbpods_control_tick();
     if (connecting && ticks - page_started > 240 && !disconnecting) {
         disconnect_peer(0);
     }
@@ -539,6 +840,14 @@ static void tick_dispatch(void *unused)
         connect_slot();
     }
     profile_poll();
+    request_peer_name();
+    struct usbpods_audio_snapshot live;
+    usbpods_codec_get(&live);
+    if (channel_open && live.codec && (!logged_media_open || logged_generation != live.generation)) {
+        usbpods_codec_log(peer_name);
+        logged_generation = live.generation;
+        logged_media_open = 1;
+    }
     u8 on = 1;
     if (searching) {
         on = (ticks & 1);
@@ -551,13 +860,13 @@ static void tick_dispatch(void *unused)
         on = (ticks % 20) < 10;
     }
     usbpods_led_set(on);
+    publish_snapshot();
 }
 
 static void bt_tick(void *unused)
 {
-    if (ready) {
-        bt_post(tick_dispatch, NULL);
-    }
+    /* Keep configuration responsive even when radio INIT reports failure. */
+    bt_post(tick_dispatch, NULL);
 }
 
 static void pump_dispatch(void *unused)

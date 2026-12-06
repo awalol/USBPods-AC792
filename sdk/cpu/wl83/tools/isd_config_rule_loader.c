@@ -265,9 +265,15 @@ BTBOX_MIN_VER=1.2.4.f;
 */
 [RESERVED_CONFIG]
 //#升级之后需要保留VM数据，在生成升级文件时需要设置VM_OPT=1
+#if USBPODS_WEB_CONFIG
+VM_ADR=0x700000;
+VM_LEN=0xFD000;
+VM_OPT=1;
+#else
 VM_ADR=0; [设置VM]
 VM_LEN=32K;
 VM_OPT=0;
+#endif
 
 BTIF_ADR=AUTO; [设置资源]
 BTIF_LEN=0x1000;

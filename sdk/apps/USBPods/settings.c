@@ -5,10 +5,25 @@
 #include "usbpods.h"
 
 #define SETTINGS_MAGIC 0x55504253u
-#define SETTINGS_VERSION 1
+#define SETTINGS_VERSION 3
+
+/* Preserve the previously verified v1 slots and keys when adding options. */
+struct settings_v1 {
+    u32 magic;
+    u16 version;
+    u8 slot, boot_connect;
+    struct usbpods_slot slots[USBPODS_SLOT_COUNT];
+    u32 crc;
+};
+
+/* v3 consumes one reserved v2 byte without moving the CRC or the VM record. */
+_Static_assert(__builtin_offsetof(struct usbpods_settings, lhdc_rate) == 89 &&
+               __builtin_offsetof(struct usbpods_settings, crc) == 92 &&
+               sizeof(struct usbpods_settings) == 96, "USBPods v2 VM layout changed");
 
 static struct usbpods_settings settings;
 static spinlock_t settings_lock;
+static OS_MUTEX vm_lock;
 static u32 revision;
 static u32 saved_revision;
 
@@ -31,6 +46,10 @@ static void settings_defaults(void)
     settings.magic = SETTINGS_MAGIC;
     settings.version = SETTINGS_VERSION;
     settings.boot_connect = 1;
+    settings.connmode = 1;
+    settings.usb_volume = 100;
+    settings.btn_mode = 3;
+    settings.lhdc_rate = USBPODS_LHDC_RATE_256;
 }
 
 int usbpods_slot_valid(const struct usbpods_slot *slot)
@@ -46,17 +65,109 @@ int usbpods_slot_valid(const struct usbpods_slot *slot)
 
 void usbpods_settings_init(void)
 {
+    os_mutex_create(&vm_lock);
     int len = syscfg_read(USBPODS_SETTINGS_ID, &settings, sizeof(settings));
+    if (len != sizeof(settings) || settings.version == 1) {
+        struct settings_v1 old;
+        int old_len = syscfg_read(USBPODS_SETTINGS_ID, &old, sizeof(old));
+        if (old_len == sizeof(old) && old.magic == SETTINGS_MAGIC && old.version == 1 &&
+            old.slot < USBPODS_SLOT_COUNT && old.boot_connect <= 1 &&
+            old.crc == settings_crc(&old, offsetof(struct settings_v1, crc))) {
+            settings_defaults();
+            settings.slot = old.slot;
+            settings.boot_connect = old.boot_connect;
+            memcpy(settings.slots, old.slots, sizeof(old.slots));
+            revision++;
+            len = sizeof(settings);
+            settings.crc = settings_crc(&settings, offsetof(struct usbpods_settings, crc));
+        }
+    }
     if (len != sizeof(settings) || settings.magic != SETTINGS_MAGIC ||
-        settings.version != SETTINGS_VERSION ||
+        (settings.version != SETTINGS_VERSION && settings.version != 2) ||
         settings.slot >= USBPODS_SLOT_COUNT || settings.boot_connect > 1 ||
+        settings.preferred_codec > USBPODS_CODEC_LHDC || (settings.codec_dis & ~0x3c) ||
+        (settings.connmode != 1 && settings.connmode != 3) || settings.usb_volume > 100 ||
+        (settings.btn_mode != 1 && settings.btn_mode != 3 && settings.btn_mode != 4) ||
+        (settings.version == SETTINGS_VERSION &&
+         (settings.lhdc_rate < USBPODS_LHDC_RATE_256 || settings.lhdc_rate > USBPODS_LHDC_RATE_1000)) ||
         settings.crc != settings_crc(&settings, offsetof(struct usbpods_settings, crc))) {
         settings_defaults();
+        revision++;
+    } else if (settings.version == 2) {
+        settings.version = SETTINGS_VERSION;
+        settings.lhdc_rate = USBPODS_LHDC_RATE_256;
+        settings.crc = settings_crc(&settings, offsetof(struct usbpods_settings, crc));
         revision++;
     }
     for (int i = 0; i < USBPODS_SLOT_COUNT; i++) {
         settings.slots[i].name[USBPODS_NAME_LEN - 1] = 0;
     }
+}
+
+int usbpods_settings_option(u8 command, u8 value, u8 extra)
+{
+    u8 *field = NULL;
+    if (command == 24) {
+        if (extra > 1) {
+            return USBPODS_INVALID;
+        }
+        if (value == 1) {
+            field = &settings.boot_connect;
+            value = extra;
+        } else if (value == 16) {
+            /* USB volume scaling is always active in this port. */
+            return extra ? USBPODS_OK : USBPODS_UNSUPPORTED;
+        } else {
+            return USBPODS_UNSUPPORTED;
+        }
+    } else if (command == 25) {
+        if (value != 1 && value != 3) return USBPODS_UNSUPPORTED;
+        field = &settings.connmode;
+    } else if (command == 26) {
+        if (value > 100) return USBPODS_INVALID;
+        field = &settings.usb_volume;
+    } else if (command == 37) {
+        if (value != 1 && value != 3 && value != 4) return USBPODS_UNSUPPORTED;
+        field = &settings.btn_mode;
+    } else if (command == 43) {
+        if (value & ~0x3c) return USBPODS_INVALID; /* SBC cannot be disabled. */
+        field = &settings.codec_dis;
+    } else if (command == 49) {
+        if (value > USBPODS_CODEC_LHDC) return USBPODS_INVALID;
+        field = &settings.preferred_codec;
+    } else if (command == USBPODS_CMD_LHDC_RATE) {
+        if (value < USBPODS_LHDC_RATE_256 || value > USBPODS_LHDC_RATE_1000) return USBPODS_INVALID;
+        field = &settings.lhdc_rate;
+    } else {
+        return USBPODS_UNSUPPORTED;
+    }
+    spin_lock(&settings_lock);
+    if (*field != value) {
+        *field = value;
+        revision++;
+    }
+    spin_unlock(&settings_lock);
+    return USBPODS_OK;
+}
+
+void usbpods_settings_clear_slot(u8 slot)
+{
+    if (slot >= USBPODS_SLOT_COUNT) return;
+    spin_lock(&settings_lock);
+    memset(&settings.slots[slot], 0, sizeof(settings.slots[slot]));
+    revision++;
+    spin_unlock(&settings_lock);
+}
+
+void usbpods_settings_swap(void)
+{
+    spin_lock(&settings_lock);
+    struct usbpods_slot slot = settings.slots[0];
+    settings.slots[0] = settings.slots[1];
+    settings.slots[1] = slot;
+    settings.slot ^= 1;
+    revision++;
+    spin_unlock(&settings_lock);
 }
 
 void usbpods_settings_get(struct usbpods_settings *out)
@@ -113,8 +224,17 @@ void usbpods_settings_clear(void)
     spin_unlock(&settings_lock);
 }
 
-void usbpods_settings_tick(void *unused)
+void usbpods_settings_revisions(u32 *current, u32 *saved)
 {
+    spin_lock(&settings_lock);
+    *current = revision;
+    *saved = saved_revision;
+    spin_unlock(&settings_lock);
+}
+
+int usbpods_settings_flush(void)
+{
+    os_mutex_pend(&vm_lock, 0);
     struct usbpods_settings snapshot;
     u32 commit_revision;
     spin_lock(&settings_lock);
@@ -122,14 +242,26 @@ void usbpods_settings_tick(void *unused)
     snapshot = settings;
     spin_unlock(&settings_lock);
     if (commit_revision == saved_revision) {
-        return;
+        os_mutex_post(&vm_lock);
+        return 0;
     }
     snapshot.crc = settings_crc(&snapshot, offsetof(struct usbpods_settings, crc));
     /* syscfg owns VM allocation and power-fail handling. Never write in IRQ/BT. */
     int len = syscfg_write(USBPODS_SETTINGS_ID, &snapshot, sizeof(snapshot));
     if (len == sizeof(snapshot)) {
+        spin_lock(&settings_lock);
         saved_revision = commit_revision;
+        spin_unlock(&settings_lock);
+        os_mutex_post(&vm_lock);
+        return 0;
     } else {
         printf("USBPods settings save failed: %d\n", len);
+        os_mutex_post(&vm_lock);
+        return -1;
     }
+}
+
+void usbpods_settings_tick(void *unused)
+{
+    usbpods_settings_flush();
 }

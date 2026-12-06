@@ -335,8 +335,15 @@ FILE_LIST=(file=ota.bin:type=100);
 */
 [RESERVED_CONFIG]
 //#升级之后需要保留VM数据，在生成升级文件时需要设置VM_OPT=1
+#if USBPODS_WEB_CONFIG
+// AC7925BE has 8MB flash. Keep VM independent of firmware length so a
+// larger image cannot overwrite old settings/link keys at the former end.
+VM_ADR=0x700000;
+VM_LEN=0xFD000;
+#else
 VM_ADR=0; [设置VM]
 VM_LEN=32K;
+#endif
 #if defined CONFIG_DOUBLE_BANK_ENABLE || TCFG_RF_FCC_TEST_ENABLE
 VM_OPT=0;
 #else

@@ -16,13 +16,28 @@ static void key_release(void *unused)
     hid_key_handler_send_one_packet(active_usb, 0);
 }
 
-void usbpods_usb_key(u16 key)
+static void key_dispatch(void *arg)
 {
+    u16 key = (u32)arg;
     if (key_release_timer) {
         sys_timeout_del(key_release_timer);
     }
     hid_key_handler_send_one_packet(active_usb, key);
     key_release_timer = sys_timeout_add(NULL, key_release, 20);
+}
+
+int usbpods_usb_key_submit(u16 key)
+{
+    /* SDK HID TX may wait for the IN endpoint; keep that off btstack. */
+    int msg[] = {(int)key_dispatch, 1, key};
+    return os_taskq_post_type("app_core", Q_CALLBACK, ARRAY_SIZE(msg), msg);
+}
+
+void usbpods_usb_key(u16 key)
+{
+    if (usbpods_usb_key_submit(key)) {
+        puts("USBPods: Consumer HID queue full\n");
+    }
 }
 
 void usb_start(u8 usb_id, u32 device_class)

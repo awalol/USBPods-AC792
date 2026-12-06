@@ -10,6 +10,10 @@
 #include "gpio.h"
 #include "app_config.h"
 
+#ifndef USBPODS_WEB_CONFIG
+#define USBPODS_WEB_CONFIG 0
+#endif
+
 #if TCFG_USB_APPLE_DOCK_EN
 #include "apple_dock/iAP.h"
 #endif
@@ -50,6 +54,12 @@ void usb_set_host_type(const usb_dev usb_id, u32 type)
 
 extern void go_mask_usb_updata();
 
+#if USBPODS_WEB_CONFIG
+static const u8 user_stirng[] = {
+    28, 3, 'U', 0, 'S', 0, 'B', 0, 'P', 0, 'o', 0, 'd', 0, 's', 0,
+    ' ', 0, 'A', 0, 'u', 0, 'd', 0, 'i', 0, 'o', 0
+};
+#else
 static const u8 user_stirng[] = {
     24,
     0x03,
@@ -65,6 +75,7 @@ static const u8 user_stirng[] = {
     '.', 0x00,
     '0', 0x00,
 };
+#endif
 
 #if TCFG_USB_APPLE_DOCK_EN
 static const u8 IAP_interface_string[]  = {
@@ -138,14 +149,20 @@ static u32 setup_device(struct usb_device_t *usb_device, struct usb_ctrlrequest 
 #if TCFG_USB_SLAVE_AUDIO_ENABLE
             case SPEAKER_STR_INDEX:
             case MIC_STR_INDEX:
+#if !USBPODS_WEB_CONFIG
             case 2:
+#endif
                 if (usb_device->bDeviceStates == USB_DEFAULT) {
                     ret = 0;
                 } else {
                     u8 *ptr = usb_set_data_payload(usb_device, req, user_stirng, sizeof(user_stirng));
+#if !USBPODS_WEB_CONFIG
                     if (usb_id == 1) {
                         ptr[18] = '2';
                     }
+#else
+                    (void)ptr;
+#endif
                     ret = 1;
                 }
                 break;
@@ -174,6 +191,7 @@ static u32 setup_device(struct usb_device_t *usb_device, struct usb_ctrlrequest 
 #endif
             get_device_descriptor(tx_payload, usb_id);
 #ifndef CONFIG_VIDEO_IQ_TOOLS_ENABLE
+#if !USBPODS_WEB_CONFIG
             for (int i = 0; i < 16; i++) {
                 //为了兼容windows7等老电脑，配置成不同类时应该使用不同pid
                 if (usb_device->wDeviceClass & BIT(i)) {
@@ -182,6 +200,7 @@ static u32 setup_device(struct usb_device_t *usb_device, struct usb_ctrlrequest 
             }
             //区分两个usb id设备
             tx_payload[10] += usb_id;
+#endif
             //为了兼容macOS，必须设成复合设备，否则macbook会不认设备
             tx_payload[0x4] = 0xef; //device class should be Multi-interface Function 0xEF
             tx_payload[0x5] = 0x2; //device subclass should be Multi-interface Function 2
