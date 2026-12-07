@@ -965,8 +965,6 @@ static void tick_dispatch(void *unused)
         usbpods_settings_get(&cfg);
         u8 phase = ticks % 24;
         on = phase < 2 || (cfg.slot && phase >= 4 && phase < 6);
-    } else if (usbpods_audio_streaming()) {
-        on = (ticks % 20) < 10;
     }
     usbpods_led_set(on);
     publish_snapshot();

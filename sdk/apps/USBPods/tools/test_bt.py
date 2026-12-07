@@ -218,7 +218,9 @@ void usbpods_settings_remember(u8 slot, const u8 *addr, const char *name) {
 }
 void usbpods_console_input(u8 key) {}
 void usbpods_usb_key(u16 key) {}
-int usbpods_audio_streaming(void) { return 0; }
+static int audio_streaming;
+static u8 led_on;
+int usbpods_audio_streaming(void) { return audio_streaming; }
 static int pump_calls;
 #if USBPODS_LHDC_SOURCE
 static int publish_while_pumping;
@@ -232,7 +234,7 @@ void usbpods_audio_pump(void *arg) {
     }
 #endif
 }
-void usbpods_led_set(u8 on) {}
+void usbpods_led_set(u8 on) { led_on = on; }
 static int gpio_set_pull_up(int pin, int v) { return 0; }
 static int gpio_set_pull_down(int pin, int v) { return 0; }
 static int gpio_set_die(int pin, int v) { return 0; }
@@ -342,6 +344,10 @@ int main(void) {
     assert(usbpods_bt_init() == 0);
     emit(BT_EVENT_FROM_CON, BT_STATUS_INIT_OK, 0);
     assert(ready && native_emitter && searching && inquiry_cb);
+    tick_dispatch(NULL);
+    assert(led_on);
+    tick_dispatch(NULL);
+    assert(!led_on); /* Pairing still fast-blinks. */
     native_emitter = 0; /* Ensure selection itself establishes the Source role. */
     assert(inquiry_cb("MOONDROP EDGE 2", 15, (u8 *)test_addr, 0x240404, -38) == 0);
     assert(native_emitter && pair_selected && waiting_candidate_page && !connecting && !linked);
@@ -351,6 +357,13 @@ int main(void) {
     native_acl = 1;
     emit(BT_EVENT_FROM_HCI, HCI_EVENT_CONNECTION_COMPLETE, 0);
     assert(linked && !channel_open && !remembered);
+    ticks = 23;
+    tick_dispatch(NULL);
+    assert(led_on);
+    tick_dispatch(NULL);
+    assert(led_on);
+    tick_dispatch(NULL);
+    assert(!led_on); /* ACL alone is still connecting, not A2DP-ready. */
     ticks = 20;
     profile_poll();
     command_dispatch((void *)(uintptr_t)'c');
@@ -419,6 +432,17 @@ int main(void) {
     emit(BT_EVENT_FROM_CON, BT_STATUS_CONN_A2DP_CH, native_channels);
     profile_poll();
     assert(remembered == 1 && media_starts == 1); /* No duplicate START/save. */
+    tick_dispatch(NULL);
+    assert(led_on);
+    audio_streaming = 1;
+    for (int i = 0; i < 20; i++) { /* Cover the former one-second blink cycle. */
+        tick_dispatch(NULL);
+        assert(led_on);
+    }
+    audio_streaming = 0;
+    tick_dispatch(NULL);
+    assert(led_on);
+    puts("PASS: connected LED stays on before, during and after streaming");
     const struct usbpods_audio_snapshot sbc = {.codec = USBPODS_CODEC_SBC, .rate = 48000, .bits = 16};
     usbpods_codec_requested_format(USBPODS_CODEC_SBC);
     preferred_format = USBPODS_PCM_FORMAT(48000, 24);
