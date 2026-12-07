@@ -195,3 +195,4 @@
 /* FM8625H antenna switch, same default level as DS5Dongle. */
 #define TCFG_RF_SWITCH_IO                  IO_PORTA_14
 #define TCFG_RF_SWITCH_EXTERNAL            0
+#define TCFG_RF_SWITCH_INTERNAL            1
