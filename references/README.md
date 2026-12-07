@@ -16,6 +16,7 @@
 - [VM 地址覆盖与修复记录](2026-12-06-ac7925be-vm-layout-follow-up.md)：记录首次 VM 数据丢失原因、固定地址配置和重刷后的持久化验证。
 - [音频 codec 移植与验证状态](2026-12-06-ac7925be-codec-follow-up.md)：记录 README 后续阶段报告的 LHDC V5 Source 移植、性能测量、当前支持范围及验证边界。
 - [LHDC V5 网页码率设置](2026-12-06-ac7925be-lhdc-web-rate.md)：记录 USBPods 网页 256/400 kbps 目标设置、持久化迁移、AVDTP 选档及本轮验证边界。
+- [LHDC V5 码率切换自动重连](2026-12-07-ac7925be-lhdc-rate-reconnect.md)：记录目标码率变更触发当前 LHDC 会话自动重连的修复、主机验证和板端验证边界。
 - [LHDC V5 扩展至 1000 kbps](2026-12-07-ac7925be-lhdc-high-rates.md)：记录 500、900 和 1000 kbps 的协议映射、主机解码和 EDGE 2 板端结果。
 - [USB 与蓝牙采样率和位深](2026-12-07-ac7925be-usb-bt-pcm-formats.md)：记录原 48 kHz／16 位限制、USB 和蓝牙格式协商，以及杰理硬件 SRC 板端验证。
 - [音频编码的任务上下文](2026-12-07-ac7925be-audio-task-context.md)记录 UAC 接收、SBC 与 LHDC 编码的执行位置，以及拆分编码和媒体发送任务的依据。

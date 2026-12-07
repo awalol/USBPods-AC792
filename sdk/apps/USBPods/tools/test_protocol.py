@@ -118,6 +118,7 @@ void usbpods_audio_software_volume(u8 volume){assert(!irq);applied_volume=volume
 int usbpods_bt_control(u8 op,u8 value,u8 extra){
     assert(!irq);
     bt_calls++;
+    if (op == USBPODS_CMD_LHDC_RATE) return usbpods_settings_option(op,value,extra);
     if (replay_during_execution) {
         const u8 *retry=replay_during_execution;
         replay_during_execution=NULL;
@@ -265,8 +266,10 @@ int main(int argc,char **argv){
     usbpods_control_tick();assert(applied_volume==50);get_ack(buf);assert(buf[32]!=buf[36]);
     usbpods_settings_tick(NULL);get_ack(buf);assert(!memcmp(buf+32,buf+36,4));
 
+    int bt_before=bt_calls;
     cmd[0]=USBPODS_CMD_LHDC_RATE;cmd[1]=6;cmd[6]=16;
     assert(usbpods_control_set(2,cmd,8)==USBPODS_PENDING);
+    assert(bt_calls==bt_before);
     usbpods_control_tick();get_ack(buf);
     assert(buf[1]==USBPODS_INVALID&&buf[62]==USBPODS_LHDC_RATE_256);
     cmd[1]=USBPODS_LHDC_RATE_1000;cmd[6]++;
@@ -275,6 +278,9 @@ int main(int argc,char **argv){
     usbpods_control_tick();get_ack(buf);
     assert(buf[1]==USBPODS_OK&&buf[2]==USBPODS_CMD_LHDC_RATE&&buf[40]==17&&
            buf[62]==USBPODS_LHDC_RATE_1000&&buf[63]==USBPODS_LHDC_RATE_1000&&buf[6]==USBPODS_CODEC_SBC);
+    assert(bt_calls==bt_before+2);
+    assert(usbpods_control_set(2,cmd,8)==USBPODS_OK);
+    usbpods_control_tick();assert(bt_calls==bt_before+2); /* No second reconnect on USB replay. */
     usbpods_settings_tick(NULL);get_ack(buf);assert(!memcmp(buf+32,buf+36,4));
     usbpods_settings_init();get_ack(buf);assert(buf[62]==USBPODS_LHDC_RATE_1000);
 

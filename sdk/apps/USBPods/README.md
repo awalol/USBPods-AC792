@@ -127,7 +127,7 @@ pnpm --dir sdk/apps/USBPods/web dev
 也可执行 `pnpm --dir sdk/apps/USBPods/web build` 生成静态产物到 `sdk/apps/USBPods/web/dist`。
 
 打开 `http://localhost:8765`，Chrome/Edge 选择 WebHID，授权 `USBPods AC7925BE`。
-可以扫描/选择配对、管理两个槽、连接/断开、设置 codec 偏好和 LHDC V5 目标码率（256、400、500、900、1000 kbps）、保存、进入杰理下载模式。码率更改在下次连接时生效，页面同时显示目标和实际码率。
+可以扫描/选择配对、管理两个槽、连接/断开、设置 codec 偏好和 LHDC V5 目标码率（256、400、500、900、1000 kbps）、保存、进入杰理下载模式。更改目标码率时，当前 LHDC V5 连接会自动断开并重连同一副耳机；未连接或使用 SBC 时只保存设置。页面分别显示目标和实际码率。
 连接新版固件后，可在「设置 → 杰理核心温度 → 校准温度」输入两个已知的芯片温度，并在各温度稳定时采集对应的 VTEMP。保存后可在「概览」查看摄氏度估算值，校准数据保存在当前浏览器。
 网页协议、设备身份和兼容性排查记录见
 [codec、网页配置与持久化报告](../../../references/2026-12-06-ac7925be-codecs-web-config.md)。

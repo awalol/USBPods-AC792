@@ -92,6 +92,7 @@ const char *usbpods_codec_unavailable(u8 id);
 void usbpods_codec_get(struct usbpods_audio_snapshot *out);
 int usbpods_codec_negotiated(void *param);
 #if USBPODS_LHDC_SOURCE
+u8 usbpods_lhdc_source_target(const u8 *addr);
 u32 usbpods_lhdc_source_format(const u8 *addr);
 u32 usbpods_lhdc_source_bitrate(const u8 *addr);
 u32 usbpods_lhdc_stream_bitrate(const u8 *addr, unsigned int payload_bytes);

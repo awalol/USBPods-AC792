@@ -146,6 +146,24 @@ static int reconnect_for_usb_format(const struct usbpods_audio_snapshot *live)
     return disconnecting;
 }
 
+#if USBPODS_LHDC_SOURCE
+static int reconnect_for_lhdc_rate(u8 target)
+{
+    if (!channel_open || disconnecting) {
+        return 0;
+    }
+    /* Compare the session's original target, not the bitrate clamped by the
+     * peer or the encoder's MTU. SBC and unconfigured sessions return zero. */
+    u8 session_target = usbpods_lhdc_source_target(peer);
+    if (!session_target || session_target == target) {
+        return 0;
+    }
+    puts("USBPods: LHDC target changed; reconnecting peer\n");
+    disconnect_peer('r');
+    return disconnecting;
+}
+#endif
+
 static void publish_snapshot(void)
 {
     spin_lock(&snapshot_lock);
@@ -318,6 +336,16 @@ static void a2dp_connected(void)
     usbpods_codec_get(&live);
     logged_generation = live.generation;
     logged_media_open = 1;
+#if USBPODS_LHDC_SOURCE
+    /* A rate set during discovery can miss this session's SEP snapshot. */
+    if (lhdc_bitrate) {
+        struct usbpods_settings cfg;
+        usbpods_settings_get(&cfg);
+        if (reconnect_for_lhdc_rate(cfg.lhdc_rate)) {
+            return;
+        }
+    }
+#endif
     if (!reconnect_for_usb_format(&live)) {
         bt_emitter_send_media_toggle(peer, playback);
     }
@@ -570,7 +598,7 @@ static void playback_dispatch(void *arg)
         !disconnecting && !waiting_candidate_page) {
         connect_slot();
     }
-    if (channel_open) {
+    if (channel_open && !disconnecting) {
         struct usbpods_audio_snapshot live;
         usbpods_codec_get(&live);
         if (!reconnect_for_usb_format(&live)) {
@@ -636,6 +664,16 @@ int usbpods_bt_control(u8 command, u8 value, u8 extra)
 {
     struct usbpods_settings cfg;
     usbpods_settings_get(&cfg);
+#if USBPODS_LHDC_SOURCE
+    if (command == USBPODS_CMD_LHDC_RATE) {
+        int result = usbpods_settings_option(command, value, extra);
+        if (result == USBPODS_OK && cfg.lhdc_rate != value) {
+            reconnect_for_lhdc_rate(value);
+            publish_snapshot();
+        }
+        return result; /* Acknowledges the setting, not asynchronous reconnection. */
+    }
+#endif
     if (!ready) return USBPODS_NOT_READY;
     control_result = 0;
     switch (command) {
@@ -646,6 +684,7 @@ int usbpods_bt_control(u8 command, u8 value, u8 extra)
         break;
     case 2:
         if (!disconnecting) disconnect_peer(0);
+        else if (next_action == 'r') next_action = 0; /* Cancel automatic reconnect. */
         break;
     case 3: /* Select slot and connect. DEFAULT only changes selection. */
     case 11:

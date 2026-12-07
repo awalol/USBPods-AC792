@@ -168,6 +168,27 @@ static void bt_read_remote_name_handle_register(void (*cb)(u8, u8 *, u8 *)) { na
 int a2dp_sbc_encoder_init(void *param) { assert(!param); stops++; return 0; }
 void *a2dp_sbc_encoder_get_param(u8 *addr) { return &native_config; }
 static u32 preferred_format = USBPODS_PCM_DEFAULT;
+#if USBPODS_LHDC_SOURCE
+static u8 native_lhdc_target;
+u8 usbpods_lhdc_source_target(const u8 *addr) {
+    assert(!memcmp(addr, test_addr, 6));
+    return native_lhdc_target;
+}
+u32 usbpods_lhdc_source_bitrate(const u8 *addr) {
+    /* This simulated sink clamps every target to 400 kbps. */
+    return usbpods_lhdc_source_target(addr) ? 400000 : 0;
+}
+u32 usbpods_lhdc_source_format(const u8 *addr) { return USBPODS_PCM_DEFAULT; }
+void usbpods_codec_negotiated_lhdc(u32 format, u32 bitrate) {
+    assert(format == USBPODS_PCM_DEFAULT && bitrate == 400000);
+}
+int usbpods_settings_option(u8 op, u8 value, u8 extra) {
+    assert(op == USBPODS_CMD_LHDC_RATE);
+    if (value < USBPODS_LHDC_RATE_256 || value > USBPODS_LHDC_RATE_1000) return USBPODS_INVALID;
+    cfg.lhdc_rate = value;
+    return USBPODS_OK;
+}
+#endif
 int usbpods_codec_negotiated(void *param) { return 0; }
 u32 usbpods_audio_preferred_format(void) { return preferred_format; }
 void usbpods_codec_log(const char *name) {}
@@ -217,6 +238,56 @@ static void emit(u8 from, u8 type, u32 value) {
     memcpy(e->event.args, test_addr, 6);
     event_dispatch(e);
 }
+#if USBPODS_LHDC_SOURCE
+static void test_lhdc_reconnect(void) {
+    int dials = dial_requests;
+    int disconnects = addressed_disconnects;
+    int starts = media_starts;
+    preferred_format = USBPODS_PCM_DEFAULT;
+    native_acl = 1;
+    emit(BT_EVENT_FROM_HCI, HCI_EVENT_CONNECTION_COMPLETE, 0);
+    emit(BT_EVENT_FROM_CON, BT_STATUS_CONN_A2DP_CH, A2DP_SOURCE_MEDIA_CHANNELS);
+    assert(channel_open && playback && media_starts == ++starts);
+    assert(usbpods_bt_control(USBPODS_CMD_LHDC_RATE, USBPODS_LHDC_RATE_256, 0) == USBPODS_OK);
+    assert(cfg.lhdc_rate == USBPODS_LHDC_RATE_256 && !disconnecting); /* SBC stays up. */
+    emit(BT_EVENT_FROM_CON, BT_STATUS_DISCON_A2DP_CH, 0);
+    native_lhdc_target = cfg.lhdc_rate; /* SEP created before the next SET. */
+    assert(usbpods_bt_control(USBPODS_CMD_LHDC_RATE, USBPODS_LHDC_RATE_400, 0) == USBPODS_OK);
+    assert(!disconnecting && addressed_disconnects == disconnects);
+    emit(BT_EVENT_FROM_CON, BT_STATUS_CONN_A2DP_CH, A2DP_SOURCE_MEDIA_CHANNELS);
+    assert(disconnecting && addressed_disconnects == disconnects + 2 && media_starts == starts);
+    assert(usbpods_bt_control(USBPODS_CMD_LHDC_RATE, USBPODS_LHDC_RATE_500, 0) == USBPODS_OK);
+    assert(addressed_disconnects == disconnects + 2 && cfg.lhdc_rate == USBPODS_LHDC_RATE_500);
+    playback_dispatch((void *)(uintptr_t)1);
+    emit(BT_EVENT_FROM_CON, BT_STATUS_FIRST_DISCONNECT, 0);
+    assert(dial_requests == dials && media_starts == starts); /* Wait for HCI, no stale START. */
+    cfg.slot ^= 1; /* The saved slot can differ from the actual peer. */
+    native_acl = 0;
+    emit(BT_EVENT_FROM_HCI, HCI_EVENT_DISCONNECTION_COMPLETE, 0);
+    assert(connecting && dial_requests == dials + 1 && !memcmp(peer, test_addr, 6));
+    native_acl = 1;
+    native_lhdc_target = cfg.lhdc_rate; /* New AVDTP session snapshots the newest preset. */
+    emit(BT_EVENT_FROM_HCI, HCI_EVENT_CONNECTION_COMPLETE, 0);
+    emit(BT_EVENT_FROM_CON, BT_STATUS_CONN_A2DP_CH, A2DP_SOURCE_MEDIA_CHANNELS);
+    assert(!disconnecting && media_starts == ++starts); /* No loop at actual 400 kbps. */
+    assert(usbpods_bt_control(USBPODS_CMD_LHDC_RATE, USBPODS_LHDC_RATE_500, 0) == USBPODS_OK);
+    assert(usbpods_bt_control(USBPODS_CMD_LHDC_RATE, 6, 0) == USBPODS_INVALID);
+    assert(addressed_disconnects == disconnects + 2);
+    playback_dispatch(NULL); /* Changing target also reconnects an idle LHDC link. */
+    assert(usbpods_bt_control(USBPODS_CMD_LHDC_RATE, USBPODS_LHDC_RATE_900, 0) == USBPODS_OK);
+    struct usbpods_bt_snapshot view;
+    usbpods_bt_get(&view);
+    assert(view.disconnecting && addressed_disconnects == disconnects + 4);
+    assert(usbpods_bt_control(2, 0, 0) == USBPODS_OK); /* Explicit disconnect cancels auto-page. */
+    native_acl = 0;
+    emit(BT_EVENT_FROM_HCI, HCI_EVENT_DISCONNECTION_COMPLETE, 0);
+    assert(!connecting && dial_requests == dials + 1 && !retry_at);
+    assert(usbpods_bt_control(USBPODS_CMD_LHDC_RATE, USBPODS_LHDC_RATE_1000, 0) == USBPODS_OK);
+    assert(!connecting && !searching && cfg.lhdc_rate == USBPODS_LHDC_RATE_1000);
+    puts("PASS: LHDC rate reconnect waits for HCI, preserves peer/playback, "
+         "coalesces targets and leaves SBC/offline links alone");
+}
+#endif
 int main(void) {
     cfg.boot_connect = 1;
     assert(usbpods_bt_init() == 0);
@@ -339,6 +410,11 @@ int main(void) {
     assert(dial_requests == previous_dials + 1 && connecting);
     assert(usbpods_bt_control(1, 0, 0) == USBPODS_OK);
     assert(dial_requests == previous_dials + 1);
+#if USBPODS_LHDC_SOURCE
+    test_lhdc_reconnect();
+#else
+    assert(usbpods_bt_control(USBPODS_CMD_LHDC_RATE, USBPODS_LHDC_RATE_400, 0) == USBPODS_UNSUPPORTED);
+#endif
     puts("PASS: emitter page after inquiry, addressed AVDTP on encrypted ACL, "
          "Source role, pending-channel guard, bounded and manual retry, "
          "Source media readiness, save/START deduplication and addressed disconnect");
@@ -351,7 +427,8 @@ with tempfile.TemporaryDirectory(prefix="usbpods-bt-test-") as directory:
     test_c = directory / "test.c"
     test_c.write_text(preamble + header + source + tests)
     executable = directory / "test.exe"
-    subprocess.run([compiler, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
-                    "-Wno-unused-parameter", "-Wno-pointer-to-int-cast",
-                    "-Wno-int-to-pointer-cast", str(test_c), "-o", str(executable)], check=True)
-    subprocess.run([str(executable)], check=True)
+    for lhdc in (0, 1):
+        subprocess.run([compiler, f"-DUSBPODS_LHDC_SOURCE={lhdc}", "-std=c11", "-O2", "-Wall", "-Wextra",
+                        "-Werror", "-Wno-unused-parameter", "-Wno-pointer-to-int-cast",
+                        "-Wno-int-to-pointer-cast", str(test_c), "-o", str(executable)], check=True)
+        subprocess.run([str(executable)], check=True)

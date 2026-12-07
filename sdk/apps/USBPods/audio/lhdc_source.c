@@ -309,6 +309,12 @@ static const struct _avdtp_local_sep *configured_sep(const u8 *addr)
     return conn && lhdc_configured(&conn->session) ? conn->session.core.selected : NULL;
 }
 
+u8 usbpods_lhdc_source_target(const u8 *addr)
+{
+    const struct _avdtp_local_sep *sep = configured_sep(addr);
+    return sep ? sep->config[LHDC_SESSION_FLAGS] & LHDC_TARGET_MASK : 0;
+}
+
 u32 usbpods_lhdc_source_bitrate(const u8 *addr)
 {
     const struct _avdtp_local_sep *sep = configured_sep(addr);

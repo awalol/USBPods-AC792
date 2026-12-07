@@ -269,11 +269,11 @@ static int execute_command(const u8 *data)
     switch (op) {
     case 1: case 2: case 3: case 4: case 10: case 11: case 12: case 13:
     case 14: case 15: case 16: case 28: case 29: case 30:
-        return usbpods_bt_control(op, value, extra);
-    case 24: case 25: case 26: case 37: case 43: case 49:
 #if USBPODS_LHDC_SOURCE
     case USBPODS_CMD_LHDC_RATE:
 #endif
+        return usbpods_bt_control(op, value, extra);
+    case 24: case 25: case 26: case 37: case 43: case 49:
     {
         int result = usbpods_settings_option(op, value, extra);
         if (result == USBPODS_OK && op == 26) usbpods_audio_software_volume(value);

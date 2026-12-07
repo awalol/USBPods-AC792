@@ -340,9 +340,10 @@ int main(void)
     usbpods_lhdc_select(session, cap, cap_len);
     assert(session->core.selected == lhdc && session->core.remote_index == 3);
     assert(lhdc->config[10] == 0x10 && lhdc->config[11] == 0x94);
-    assert(!usbpods_lhdc_source_bitrate(NULL));
+    assert(!usbpods_lhdc_source_bitrate(NULL) && !usbpods_lhdc_source_target(NULL));
     lhdc->seid_flags |= 2;  /* SET_CONFIGURATION accepted. */
     assert(usbpods_lhdc_source_bitrate(NULL) == 256000);
+    assert(usbpods_lhdc_source_target(NULL) == USBPODS_LHDC_RATE_256);
     usbpods_lhdc_getconf(lhdc, cap, &cap_len);
     assert(cap[12] == 0x10);
     u8 media_codec = 0;
@@ -366,6 +367,9 @@ int main(void)
     cap[13] = 0xd4;
     usbpods_lhdc_select(session, cap, cap_len);
     assert(session->core.selected == lhdc && lhdc->config[11] == 0xd4);
+    lhdc->seid_flags |= 2;
+    assert(usbpods_lhdc_source_bitrate(NULL) == 400000);
+    assert(usbpods_lhdc_source_target(NULL) == USBPODS_LHDC_RATE_256);
 
     /* Reconnect with target 400, even with a lower sink floor. A new
      * preference saved after registration still cannot change this session. */
@@ -378,6 +382,7 @@ int main(void)
     assert(session->core.selected == lhdc && lhdc->config[11] == 0xd4);
     assert(!usbpods_lhdc_source_bitrate(NULL));
     lhdc->seid_flags |= 2;
+    assert(usbpods_lhdc_source_target(NULL) == USBPODS_LHDC_RATE_400);
     unsigned int bytes_400 = verify_stream(400000);
     assert(bytes_400 > bytes_256);
 
