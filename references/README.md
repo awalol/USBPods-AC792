@@ -19,3 +19,5 @@
 - [LHDC V5 扩展至 1000 kbps](2026-12-07-ac7925be-lhdc-high-rates.md)：记录 500、900 和 1000 kbps 的协议映射、主机解码和 EDGE 2 板端结果。
 - [USB 与蓝牙采样率和位深](2026-12-07-ac7925be-usb-bt-pcm-formats.md)：记录原 48 kHz／16 位限制、USB 和蓝牙格式协商，以及杰理硬件 SRC 板端验证。
 - [应用目录精简与构建验证](2026-12-07-usbpods-app-prune.md)记录移除 SDK 示例应用后的 Windows 构建和主机测试结果。
+- [杰理核心温度传感器网页读数](2026-12-07-ac7925be-core-temperature.md)记录 VTEMP 采样、网页协议和摄氏度校准的验证边界。
+- [核心温度摄氏度显示与两点校准](2026-12-07-ac7925be-temperature-calibration.md)记录 VTEMP 读数之后新增的摄氏度估算及其验证。

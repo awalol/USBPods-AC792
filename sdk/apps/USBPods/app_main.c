@@ -71,6 +71,7 @@ void app_main(void)
     usbpods_audio_init();
     usbpods_console_init();
     usbpods_bt_init();
+    usbpods_core_temperature_init();
     /* HUSB is the PC-facing connector on the DS5Dongle hardware. */
     usb_start(1, 0);
     if (!sys_timer_add(NULL, usbpods_settings_tick, 200)) {

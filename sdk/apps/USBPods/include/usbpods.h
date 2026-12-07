@@ -103,6 +103,7 @@ void usbpods_codec_log(const char *name);
 void usbpods_audio_get(struct usbpods_audio_snapshot *out);
 
 /* Reports contain payload only. HID adds the ID; WebUSB does not. */
+void usbpods_core_temperature_init(void);
 u16 usbpods_control_get(u8 id, u8 *out, u16 capacity);
 int usbpods_control_set(u8 id, const u8 *data, u16 len);
 void usbpods_control_reset(void);

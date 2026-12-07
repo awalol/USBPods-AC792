@@ -45,6 +45,9 @@ typedef int OS_MUTEX;
 #define USB_DT_INTERFACE 4
 #define USB_EP0_STAGE_SETUP 0
 #define USB_EP0_SET_STALL 3
+#define ADC_MAX_CH 8
+#define ADC_PMU_CH_VBG 0x20000
+#define ADC_PMU_CH_VTEMP 0x20003
 struct usb_ctrlrequest {u8 bRequestType,bRequest;u16 wValue,wIndex,wLength;};
 struct usb_device_t {u8 setup[768];u8 bsetup_phase;};
 struct sys_event;
@@ -53,6 +56,11 @@ int syscfg_write(int,const void *,int);
 int os_mutex_create(OS_MUTEX *);
 int os_mutex_pend(OS_MUTEX *,int);
 int os_mutex_post(OS_MUTEX *);
+u32 adc_get_value(u32 ch);
+u32 adc_value_to_voltage(u32 vbg, u32 sample);
+u32 adc_add_sample_ch(u32 ch);
+u8 *get_norflash_uuid(u8 id);
+u16 sys_timer_add(void *priv, void (*func)(void *), u32 msec);
 u8 usb_device2id(const struct usb_device_t *);
 void usb_read_ep0(usb_dev,u8 *,u32);
 u32 usb_read_count0(usb_dev);
@@ -72,6 +80,9 @@ static u8 vm[512], rx[16];
 static int vm_size, writes, write_fail, bt_calls, irq, key_calls, update_calls, applied_volume;
 static const u8 *replay_during_execution;
 static u32 rx_size, tx_size;
+static u32 temp_sample = 1, vbg_sample = 256;
+static u8 flash_id[16] = {0x12,0x34,0x56,0x78,0x89,0xab,0xcd,0xef,0x99};
+static void (*temperature_timer)(void *);
 static struct usbpods_bt_snapshot peer;
 static u32 (*receive)(struct usb_device_t *, struct usb_ctrlrequest *);
 static u32 (*vendor)(struct usb_device_t *, struct usb_ctrlrequest *);
@@ -81,6 +92,16 @@ extern u32 usbpods_webusb_desc_config(usb_dev,u8 *,u32 *);
 int os_mutex_create(OS_MUTEX *m){*m=0;return 0;}
 int os_mutex_pend(OS_MUTEX *m,int timeout){assert(!irq&&!*m);*m=1;return 0;}
 int os_mutex_post(OS_MUTEX *m){assert(*m);*m=0;return 0;}
+u32 adc_add_sample_ch(u32 ch){assert(ch==ADC_PMU_CH_VTEMP);return 0;}
+u8 *get_norflash_uuid(u8 id){assert(!irq&&id==0);return flash_id;}
+u32 adc_get_value(u32 ch){
+    assert(!irq&&(ch==ADC_PMU_CH_VTEMP||ch==ADC_PMU_CH_VBG));
+    return ch==ADC_PMU_CH_VTEMP?temp_sample:vbg_sample;
+}
+u32 adc_value_to_voltage(u32 vbg,u32 sample){assert(!irq&&vbg&&sample>1);return sample*800/vbg;}
+u16 sys_timer_add(void *priv,void (*func)(void *),u32 msec){
+    assert(!priv&&msec==1000);temperature_timer=func;return 1;
+}
 int syscfg_read(int id,void *out,int len){assert(id==1);if(len!=vm_size)return -1;memcpy(out,vm,len);return len;}
 int syscfg_write(int id,const void *in,int len){
     assert(!irq&&id==1);writes++;if(write_fail)return -1;
@@ -207,6 +228,22 @@ int main(int argc,char **argv){
         }
     }
     assert(!usbpods_control_get(99,buf,256));
+
+    usbpods_core_temperature_init();
+    assert(temperature_timer);
+    irq=1;
+    assert(usbpods_control_get(12,buf,sizeof(buf))==16&&!memcmp(buf+8,flash_id,8));
+    irq=0;
+    temperature_timer(NULL);
+    assert(usbpods_control_get(3,buf,sizeof(buf))==40&&buf[24]==0&&buf[25]==0);
+    temp_sample=200;
+    temperature_timer(NULL);
+    irq=1;
+    assert(usbpods_control_get(3,buf,sizeof(buf))==40&&buf[24]==0x71&&buf[25]==0x02);
+    irq=0;
+    vbg_sample=0;
+    temperature_timer(NULL);
+    assert(usbpods_control_get(3,buf,sizeof(buf))==40&&buf[24]==0&&buf[25]==0);
 
     /* SET only copies to a bounded queue, with exact lengths and dedup. */
     usbpods_control_reset();u8 cmd[8]={16,0,0,0,0,0,1,0};

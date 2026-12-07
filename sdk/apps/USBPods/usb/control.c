@@ -1,9 +1,13 @@
 #include "app_config.h"
 #include "system/includes.h"
 #include "system/spinlock.h"
+#include "asm/adc_api.h"
+#include "asm/sfc_norflash_api.h"
 #include "usbpods.h"
 
 #define QUEUE_SIZE 8
+#define CORE_TEMP_SAMPLE_MS 1000
+#define ADC_10BIT_MAX 1023u
 struct control_command {
     u8 data[8];
     u32 epoch;
@@ -18,7 +22,37 @@ static struct completed_command completed[QUEUE_SIZE];
 static u8 queue_read, queue_count, completed_next;
 static u8 last_op, last_result;
 static u16 last_token;
+static u16 core_temp_mv;
+static u8 temperature_device_id[8];
 static u32 epoch, ticks;
+
+static void sample_core_temperature(void *priv)
+{
+    u32 sample = adc_get_value(ADC_PMU_CH_VTEMP);
+    u32 vbg = adc_get_value(ADC_PMU_CH_VBG);
+    u16 mv = 0;
+
+    /* The SDK uses 1 to seed a new channel. Wait for a real ADC sample. */
+    if (sample > 1 && sample < ADC_10BIT_MAX && vbg && vbg < ADC_10BIT_MAX) {
+        mv = adc_value_to_voltage(vbg, sample);
+    }
+    spin_lock(&control_lock);
+    core_temp_mv = mv;
+    spin_unlock(&control_lock);
+}
+
+void usbpods_core_temperature_init(void)
+{
+    const u8 *flash_id = get_norflash_uuid(0);
+    if (flash_id) {
+        /* Use the same eight UUID bytes as the USB serial number. */
+        memcpy(temperature_device_id, flash_id, sizeof(temperature_device_id));
+    }
+    if (adc_add_sample_ch(ADC_PMU_CH_VTEMP) >= ADC_MAX_CH ||
+        !sys_timer_add(NULL, sample_core_temperature, CORE_TEMP_SAMPLE_MS)) {
+        puts("USBPods: failed to start VTEMP sampling\n");
+    }
+}
 
 static u16 command_token(const u8 *data)
 {
@@ -76,6 +110,9 @@ u16 usbpods_control_get(u8 id, u8 *out, u16 capacity)
         data[11] = settings.usb_volume;
         put32(data + 12, audio.usb_format);
         data[18] = settings.btn_mode;
+        spin_lock(&control_lock);
+        put16(data + 24, core_temp_mv); /* VTEMP in mV, 0 if unavailable. */
+        spin_unlock(&control_lock);
         put16(data + 28, bt.media_open ? audio.bitrate / 1000 : 0);
         data[30] = settings.codec_dis;
         if (bt.linked) wire_addr(data + 32, bt.addr);
@@ -119,6 +156,7 @@ u16 usbpods_control_get(u8 id, u8 *out, u16 capacity)
         data[4] = 0x20; /* pairing/key wipe */
         data[5] = 0xc0; /* software USB volume, slot clear */
         data[6] = 0x01; /* UAC host volume/mute changes are applied */
+        memcpy(data + 8, temperature_device_id, sizeof(temperature_device_id));
         break;
     case 13: {
         data[0] = 1;

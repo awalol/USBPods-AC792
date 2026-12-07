@@ -111,6 +111,7 @@ def decode(status, detail):
             "connecting":bool(detail[7]&4), "disconnecting":bool(detail[7]&16), "ready":bool(detail[7]&64),
             "scanning":bool(status[1] & 32), "slot":status[3], "uac":1 if status[9]&4 else 2,
             "usb_sample_rate":usb_format & 0xfffff, "usb_bits":usb_format >> 20,
+            "core_temperature_sensor_mv":struct.unpack_from("<H", status, 24)[0] or None,
             "actual_codec":detail[6], "preference":detail[3], "supported_mask":detail[4],
             "bits":(24 if detail[7]&128 else 16) if detail[6] else 0,
             "sample_rate":struct.unpack_from("<I",detail,8)[0], "bitrate":struct.unpack_from("<I",detail,12)[0],

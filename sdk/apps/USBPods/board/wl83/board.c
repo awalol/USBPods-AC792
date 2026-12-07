@@ -594,7 +594,7 @@ void board_early_init(void)
 
 void board_init(void)
 {
-#if TCFG_ADKEY_ENABLE || TCFG_RTC_ENABLE
+#if TCFG_ADKEY_ENABLE || TCFG_RTC_ENABLE || USBPODS_WEB_CONFIG
     adc_init();
 #endif
 

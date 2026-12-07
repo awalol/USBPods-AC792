@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
-import {command,status,detail,LHDC_RATE_OP,lhdcRates,codecParameters,slots,scan,hidPayload,hidTransport,usbTransport} from "../web/protocol.mjs";
+import {command,status,detail,temperatureDeviceId,LHDC_RATE_OP,lhdcRates,codecParameters,slots,scan,hidPayload,hidTransport,usbTransport} from "../web/protocol.mjs";
 async function fixture(id) {return new Uint8Array(await readFile(new URL(`./fixtures/report-${id}.bin`,import.meta.url)))}
 const s=status(await fixture(3)), d=detail(await fixture(13)), saved=slots(await fixture(5)), found=scan(await fixture(6));
+assert.equal(temperatureDeviceId(await fixture(12)),"1234567889abcdef");
 assert.equal(s.slot,2);assert.equal(s.codec,1);assert.equal(s.uac,1);
 assert.equal(s.usbRate,96000);assert.equal(s.usbBits,24);
 assert.equal(s.peer,"06:05:04:03:02:01");
