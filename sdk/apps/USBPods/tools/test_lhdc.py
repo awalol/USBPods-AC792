@@ -2,7 +2,7 @@
 
 Pass the reference ESP32 repository's external/lhdc-v5 directory to also
 decode every packet with its decoder. --mock-wl83-fft models the SDK FFT ABI
-with a normalized DFT. It does not exercise the WL83 peripheral.
+with an unnormalized DFT and signed 29-bit output wrapping.
 """
 
 import argparse
@@ -83,6 +83,13 @@ tests = r"""
 static unsigned int fft_calls;
 static int fft_bad_direction;
 
+static int wl83_wrap(double value)
+{
+    int64_t rounded = (int64_t)round(value);
+    uint32_t bits = (uint32_t)rounded & 0x1fffffffu;
+    return (int)(bits ^ 0x10000000u) - 0x10000000;
+}
+
 void hw_fft_run(unsigned int config, const int *in, int *out)
 {
     const int nfft = (config >> 16) & 0xfff;
@@ -90,8 +97,9 @@ void hw_fft_run(unsigned int config, const int *in, int *out)
            (nfft == 240 && config == 0x20f03410u));
     assert(in != out);
     fft_calls++;
-    /* Model a different hardware scale so we also exercise compensation. */
-    int divisor = nfft == 120 ? 128 : 256;
+    int64_t magnitude = 0;
+    for (int i = 0; i < 2 * nfft; i++) magnitude += llabs(in[i]);
+    assert(magnitude <= (1 << 27) + 2 * nfft);
     for (int k = 0; k < nfft; k++) {
         double angle = (fft_bad_direction ? 1 : -1) * 2 * 3.141592653589793 * k / nfft;
         double step_r = cos(angle), step_i = sin(angle), wr = 1, wi = 0;
@@ -103,8 +111,8 @@ void hw_fft_run(unsigned int config, const int *in, int *out)
             wi = wi * step_r + wr * step_i;
             wr = next_wr;
         }
-        out[2 * k] = (int)round(re / divisor);
-        out[2 * k + 1] = (int)round(im / divisor);
+        out[2 * k] = wl83_wrap(re);
+        out[2 * k + 1] = wl83_wrap(im);
     }
 }
 
@@ -115,7 +123,7 @@ static void verify_fft_fallback(void)
     lv5e_fft_reset(&fft, 120, 0);
     fft_bad_direction = 1;
     lv5e_fft_check_hw(&fft, in, out);
-    assert(!fft.hw_gain_q24);
+    assert(!fft.hw_reciprocal_q31);
     unsigned int probe_calls = fft_calls;
     in[0].r = 12000;
     lv5e_fft(&fft, in, out);

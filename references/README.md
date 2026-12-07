@@ -27,3 +27,4 @@
 - [LHDC 编码任务和 WL83 硬件 FFT](2026-12-07-ac7925be-lhdc-task-hw-fft.md)记录独立编码任务、硬件 FFT 接入、软件回退及验证结果。
 - [LHDC 任务注册](2026-12-07-ac7925be-lhdc-task-registration.md)记录任务表配置和 `task_create()` 启动路径。
 - [LHDC START 硬件 FFT 崩溃](2026-12-07-ac7925be-lhdc-start-fft-crash.md)记录解码库配置段未进入刷机镜像的定位、修复和验证。
+- [LHDC 硬件 FFT 缩放](2026-12-07-ac7925be-lhdc-hw-fft-scaling.md)记录 WL83 输出回绕、FFT 缩放补偿和板端硬件选路。

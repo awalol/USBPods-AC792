@@ -574,7 +574,7 @@ int32_t lhdcv5_enc_get_block_size(const lhdcv5_enc_t *h, uint32_t *samples_per_f
 
 bool lhdcv5_enc_uses_hw_fft(const lhdcv5_enc_t *h) {
 #ifdef USBPODS_LHDC_HW_FFT
-  return h && h->enc.lhdc_enc.ebuffer.frequency_mem.kiss_fft_cfg.hw_gain_q24;
+  return h && h->enc.lhdc_enc.ebuffer.frequency_mem.kiss_fft_cfg.hw_reciprocal_q31;
 #else
   (void)h;
   return false;

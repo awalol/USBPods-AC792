@@ -31,8 +31,12 @@ static void hw_fft_forward(unsigned int config, const lv5e_complex_t *in, lv5e_c
   hw_fft_run(config, &in->r, &out->r);
 }
 
-static int32_t hw_fft_scale(int32_t value, uint32_t gain) {
-  int64_t scaled = ((int64_t)value * gain + (1 << 23)) >> 24;
+/* The forward WL83 FFT returns an unnormalized, signed 29-bit result.
+ * Bound the sum of magnitudes before the transform so neither component
+ * of any bin can wrap. The limit leaves headroom for hardware rounding. */
+static int32_t hw_fft_normalize(int32_t value, uint32_t reciprocal, unsigned int shift) {
+  unsigned int bits = 31 - shift;
+  int64_t scaled = ((int64_t)value * reciprocal + (1LL << (bits - 1))) >> bits;
   if (scaled > INT32_MAX) {
     return INT32_MAX;
   }
@@ -42,6 +46,31 @@ static int32_t hw_fft_scale(int32_t value, uint32_t gain) {
   return (int32_t)scaled;
 }
 
+static void hw_fft_transform(const lv5e_fft_state_t *st, lv5e_complex_t *in,
+                             lv5e_complex_t *out) {
+  uint64_t sum = 0;
+  for (int i = 0; i < st->nfft; i++) {
+    int64_t real = in[i].r, imag = in[i].i;
+    sum += (real < 0 ? -real : real) + (imag < 0 ? -imag : imag);
+  }
+  unsigned int shift = 0;
+  while (sum > (1u << 27)) {
+    sum >>= 1;
+    shift++;
+  }
+  if (shift) {
+    for (int i = 0; i < st->nfft; i++) {
+      in[i].r >>= shift;
+      in[i].i >>= shift;
+    }
+  }
+  hw_fft_forward(hw_fft_config_for_size(st->nfft), in, out);
+  for (int i = 0; i < st->nfft; i++) {
+    out[i].r = hw_fft_normalize(out[i].r, st->hw_reciprocal_q31, shift);
+    out[i].i = hw_fft_normalize(out[i].i, st->hw_reciprocal_q31, shift);
+  }
+}
+
 static int near_fft_value(int32_t result, int32_t expected, int32_t tolerance) {
   int64_t error = (int64_t)result - expected;
   return error >= -tolerance && error <= tolerance;
@@ -49,46 +78,42 @@ static int near_fft_value(int32_t result, int32_t expected, int32_t tolerance) {
 
 void lv5e_fft_check_hw(lv5e_fft_state_t *st, lv5e_complex_t *in, lv5e_complex_t *out) {
   const int nfft = st->nfft;
-  const unsigned int config = hw_fft_config_for_size(nfft);
-  st->hw_gain_q24 = 0;
-  if (st->inverse || !config) {
+  st->hw_reciprocal_q31 = 0;
+  if (st->inverse || !hw_fft_config_for_size(nfft)) {
     return;
   }
+  st->hw_reciprocal_q31 = ((1u << 31) + nfft / 2) / nfft;
   const int32_t amplitude = 1 << 28;
   const size_t size = nfft * sizeof(*in);
   memset(in, 0, size);
   memset(out, 0, size);
   in[nfft / 4] = (lv5e_complex_t){amplitude, -amplitude / 2};
-  hw_fft_forward(config, in, out);
-  uint32_t gain = out[0].r > 0 ?
-      ((int64_t)amplitude << 24) / ((int64_t)nfft * out[0].r) : 0;
+  hw_fft_transform(st, in, out);
 
-  /* An impulse at N/4 rotates by -90 degrees per bin. Check order, sign and
-   * gain before replacing the software FFT's normalized forward transform. */
+  /* An impulse at N/4 rotates by -90 degrees per bin. Check direction,
+   * bin order and scale after compensation. */
   int32_t real = amplitude / nfft, imag = -amplitude / (2 * nfft);
-  for (int i = 0; gain && i < nfft; i++) {
-    if (!near_fft_value(hw_fft_scale(out[i].r, gain), real, 32) ||
-        !near_fft_value(hw_fft_scale(out[i].i, gain), imag, 32)) {
-      gain = 0;
+  for (int i = 0; i < nfft; i++) {
+    if (!near_fft_value(out[i].r, real, 128) || !near_fft_value(out[i].i, imag, 128)) {
+      st->hw_reciprocal_q31 = 0;
+      break;
     }
     int32_t previous_real = real;
     real = imag;
     imag = -previous_real;
   }
 
-  /* A large DC component exposes saturation at the hardware's raw scale. */
-  if (gain) {
+  if (st->hw_reciprocal_q31) {
     const int32_t dc = 1 << 30;
     for (int i = 0; i < nfft; i++) {
       in[i] = (lv5e_complex_t){-dc, dc / 2};
     }
-    hw_fft_forward(config, in, out);
-    if (!near_fft_value(hw_fft_scale(out[0].r, gain), -dc, 4096) ||
-        !near_fft_value(hw_fft_scale(out[0].i, gain), dc / 2, 4096)) {
-      gain = 0;
+    hw_fft_transform(st, in, out);
+    if (!near_fft_value(out[0].r, -dc, 1 << 17) ||
+        !near_fft_value(out[0].i, dc / 2, 1 << 17)) {
+      st->hw_reciprocal_q31 = 0;
     }
   }
-  st->hw_gain_q24 = gain;
   memset(in, 0, size);
   memset(out, 0, size);
 }
@@ -131,7 +156,7 @@ void lv5e_fft_reset(lv5e_fft_state_t *st, int32_t nfft, int32_t inverse) {
   st->nfft = nfft;
   st->inverse = inverse;
 #ifdef USBPODS_LHDC_HW_FFT
-  st->hw_gain_q24 = 0;
+  st->hw_reciprocal_q31 = 0;
 #endif
   for (i = 0; i < nfft; i++) {
     double phase = -2.0 * KISS_PI * (double)i / (double)nfft;
@@ -484,16 +509,10 @@ static void kf_work_480(lv5e_complex_t *f_out, const lv5e_complex_t *f,
   }
 }
 
-void lv5e_fft(lv5e_fft_state_t *cfg, const lv5e_complex_t *f_in, lv5e_complex_t *f_out) {
+void lv5e_fft(lv5e_fft_state_t *cfg, lv5e_complex_t *f_in, lv5e_complex_t *f_out) {
 #ifdef USBPODS_LHDC_HW_FFT
-  if (cfg->hw_gain_q24) {
-    hw_fft_forward(hw_fft_config_for_size(cfg->nfft), f_in, f_out);
-    if (cfg->hw_gain_q24 != (1u << 24)) {
-      for (int i = 0; i < cfg->nfft; i++) {
-        f_out[i].r = hw_fft_scale(f_out[i].r, cfg->hw_gain_q24);
-        f_out[i].i = hw_fft_scale(f_out[i].i, cfg->hw_gain_q24);
-      }
-    }
+  if (cfg->hw_reciprocal_q31) {
+    hw_fft_transform(cfg, f_in, f_out);
     return;
   }
 #endif

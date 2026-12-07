@@ -167,14 +167,15 @@ typedef struct {
   int32_t nfft;
   int32_t inverse;
 #ifdef USBPODS_LHDC_HW_FFT
-  uint32_t hw_gain_q24;
+  uint32_t hw_reciprocal_q31;
 #endif
   int32_t factors[64];
   lv5e_complex_t twiddles[LV5E_NFFT_MAX];
 } lv5e_fft_state_t;
 
 void lv5e_fft_reset(lv5e_fft_state_t *st, int32_t nfft, int32_t inverse);
-void lv5e_fft(lv5e_fft_state_t *cfg, const lv5e_complex_t *f_in, lv5e_complex_t *f_out);
+/* The hardware backend can scale the input scratch buffer in place. */
+void lv5e_fft(lv5e_fft_state_t *cfg, lv5e_complex_t *f_in, lv5e_complex_t *f_out);
 #ifdef USBPODS_LHDC_HW_FFT
 void lv5e_fft_check_hw(lv5e_fft_state_t *st, lv5e_complex_t *in, lv5e_complex_t *out);
 #endif
