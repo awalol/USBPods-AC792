@@ -134,31 +134,30 @@ static int32_t cal_frame_size_and_frames_in_packet(lv5e_parameters_t *handle) {
   return LHDC_FRET_SUCCESS;
 }
 
-static int32_t read_i32_bits(const uint8_t **input, size_t bytes) {
-  int smear = (int)(4 - bytes) * 8;
-  uint32_t raw = 0;
-  memcpy(&raw, *input, bytes); /* little-endian */
-  *input += bytes;
-  return (int32_t)(raw << smear) >> smear;
+/* Packed little-endian input can start at any byte alignment. Do not use
+ * 32-bit loads or a three-byte memcpy for every S24 sample on WL83. */
+static inline uint32_t read_le16(const uint8_t *p) {
+  return (uint32_t)p[0] | ((uint32_t)p[1] << 8);
+}
+
+static inline int32_t read_s24(const uint8_t *p) {
+  uint32_t raw = read_le16(p) | ((uint32_t)p[2] << 16);
+  return (int32_t)(raw << 8) >> 8;
 }
 
 static void deinterleave24(const uint8_t *in_0, int32_t *out, size_t out_samples) {
-  size_t left = 0;
-  size_t right = out_samples;
-  size_t i;
-  for (i = 0; i < out_samples; i++) {
-    out[left + i] = read_i32_bits(&in_0, 3);
-    out[right + i] = read_i32_bits(&in_0, 3);
+  int32_t *right = out + out_samples;
+  for (size_t i = 0; i < out_samples; i++, in_0 += 6) {
+    out[i] = read_s24(in_0);
+    right[i] = read_s24(in_0 + 3);
   }
 }
 
 static void deinterleave16(const uint8_t *in_0, int32_t *out, size_t out_samples) {
-  size_t left = 0;
-  size_t right = out_samples;
-  size_t i;
-  for (i = 0; i < out_samples; i++) {
-    out[left + i] = read_i32_bits(&in_0, 2);
-    out[right + i] = read_i32_bits(&in_0, 2);
+  int32_t *right = out + out_samples;
+  for (size_t i = 0; i < out_samples; i++, in_0 += 4) {
+    out[i] = (int16_t)read_le16(in_0);
+    right[i] = (int16_t)read_le16(in_0 + 2);
   }
 }
 

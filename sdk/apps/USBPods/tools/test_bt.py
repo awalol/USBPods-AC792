@@ -102,9 +102,14 @@ static int addressed_disconnects;
 static u8 (*inquiry_cb)(char *, u8, u8 *, u32, char);
 static void (*name_cb)(u8, u8 *, u8 *);
 static int name_requests;
+static int pump_posts, fail_pump_post;
 static const u8 test_addr[6] = {1, 2, 3, 4, 5, 6};
 static int os_taskq_post_type(const char *task, int type, int argc, int *argv) {
     assert(!strcmp(task, "btstack") && type == Q_CALLBACK && argc == 3);
+    if (argv[0] == (int)(uintptr_t)pump_dispatch) {
+        pump_posts++;
+        if (fail_pump_post) return -1;
+    }
     return 0;
 }
 static void lmp_set_sniff_establish_by_remote(u8 en) { assert(en == 1); }
@@ -214,7 +219,19 @@ void usbpods_settings_remember(u8 slot, const u8 *addr, const char *name) {
 void usbpods_console_input(u8 key) {}
 void usbpods_usb_key(u16 key) {}
 int usbpods_audio_streaming(void) { return 0; }
-void usbpods_audio_pump(void *arg) {}
+static int pump_calls;
+#if USBPODS_LHDC_SOURCE
+static int publish_while_pumping;
+#endif
+void usbpods_audio_pump(void *arg) {
+    pump_calls++;
+#if USBPODS_LHDC_SOURCE
+    if (publish_while_pumping) {
+        usbpods_bt_media_ready();
+        usbpods_bt_media_ready();
+    }
+#endif
+}
 void usbpods_led_set(u8 on) {}
 static int gpio_set_pull_up(int pin, int v) { return 0; }
 static int gpio_set_pull_down(int pin, int v) { return 0; }
@@ -237,6 +254,37 @@ static void emit(u8 from, u8 type, u32 value) {
     e->event.value = value;
     memcpy(e->event.args, test_addr, 6);
     event_dispatch(e);
+}
+static void test_pump_dispatch(void)
+{
+    assert(!ready && !pump_queued);
+    pump_tick(NULL);
+    assert(!pump_posts);
+    ready = 1;
+    fail_pump_post = 1;
+#if USBPODS_LHDC_SOURCE
+    usbpods_bt_media_ready();
+#else
+    pump_tick(NULL);
+#endif
+    assert(pump_posts == 1 && !pump_queued);
+    fail_pump_post = 0;
+    pump_tick(NULL); /* Backstop when queue posting failed. */
+    pump_tick(NULL);
+    assert(pump_posts == 2 && pump_queued);
+#if USBPODS_LHDC_SOURCE
+    usbpods_bt_media_ready(); /* Worker and timer coalesce on one queued callback. */
+    assert(pump_posts == 2);
+    publish_while_pumping = 1;
+    pump_dispatch(NULL);
+    publish_while_pumping = 0;
+    assert(pump_calls == 1 && pump_posts == 2 && !pump_queued);
+    pump_tick(NULL);
+    assert(pump_posts == 3 && pump_queued);
+#endif
+    pump_dispatch(NULL);
+    assert(!pump_queued);
+    ready = 0;
 }
 #if USBPODS_LHDC_SOURCE
 static void test_lhdc_reconnect(void) {
@@ -289,6 +337,7 @@ static void test_lhdc_reconnect(void) {
 }
 #endif
 int main(void) {
+    test_pump_dispatch();
     cfg.boot_connect = 1;
     assert(usbpods_bt_init() == 0);
     emit(BT_EVENT_FROM_CON, BT_STATUS_INIT_OK, 0);

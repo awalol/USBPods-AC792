@@ -738,28 +738,26 @@ static void lhdc_enc_lossy_freq_process(lv5e_fdata_all_buffer_t *fdata_all_buffe
 }
 
 static int32_t lhdc_enc_lossy_freq_level(lv5e_fdata_all_buffer_t *fdata_all_buffer,
-                                         float level) {
+                                         int32_t offset_size) {
   const int32_t *in_0 = fdata_all_buffer->fdata_enc_buffer.lossy_fdata_buf;
   int32_t cutoff = fdata_all_buffer->segment_cutoff;
   int32_t *out = fdata_all_buffer->fdata_enc_buffer.level.fdata_q_quant;
   int32_t *fdata_q_len = &fdata_all_buffer->fdata_enc_buffer.level.fdata_q_len;
   int32_t index;
-  int32_t level_ = (int32_t)(level * (float)(1 << 30));
+  const lv5e_quant_level_t q = lv5e_level_table_quant(&fdata_all_buffer->level_table, offset_size);
+  int32_t level_ = q.multiplier;
   int32_t n_level_ = -level_;
-  int64_t out05_multiply_2 = (int64_t)(2.0f * 0.5f / level);
-  int64_t n_out05_multiply_2 = -out05_multiply_2;
   int32_t sernum = 0;
   int32_t *out_tmp = out + (fdata_all_buffer->pixel_num - cutoff);
   size_t i;
 
   for (i = 0; i < (size_t)cutoff; i++) {
-    int64_t in_ = in_0[cutoff - 1 - (int32_t)i];
-    int64_t in_multiply_2_0 = in_ << 1;
-    if (in_multiply_2_0 >= out05_multiply_2) {
-      out_tmp[i] = (int32_t)((in_ * (int64_t)level_ + (1LL << (30 - 1))) >> 30);
+    int32_t in_ = in_0[cutoff - 1 - (int32_t)i];
+    if (in_ >= q.threshold) {
+      out_tmp[i] = (int32_t)(((int64_t)in_ * level_ + (1LL << (30 - 1))) >> 30);
       sernum += 1;
-    } else if (in_multiply_2_0 <= n_out05_multiply_2) {
-      out_tmp[i] = (int32_t)((in_ * (int64_t)n_level_ + (1LL << (30 - 1))) >> 30);
+    } else if (in_ <= -q.threshold) {
+      out_tmp[i] = (int32_t)(((int64_t)in_ * n_level_ + (1LL << (30 - 1))) >> 30);
       sernum += 1;
     } else {
       out_tmp[i] = 0;
@@ -803,8 +801,7 @@ static int32_t lhdc_enc_lossy_nbyte_estimation(lv5e_fdata_all_buffer_t *fdata_al
     per_offset_size = offset_size;
   }
   for (;;) {
-    float level = lv5e_level_table_level(&fdata_all_buffer->level_table, offset_size);
-    int32_t tmp_out = lhdc_enc_lossy_freq_level(fdata_all_buffer, level);
+    int32_t tmp_out = lhdc_enc_lossy_freq_level(fdata_all_buffer, offset_size);
     int32_t *ncz_in = &fdata_all_buffer->fdata_enc_buffer.level.valid;
     int32_t per_pixel_number;
     *ncz_in = tmp_out;
@@ -817,8 +814,7 @@ static int32_t lhdc_enc_lossy_nbyte_estimation(lv5e_fdata_all_buffer_t *fdata_al
       offset_tbl_size_top = offset_size;
       if (offset_tbl_size_top == offset_tbl_size_bottom - 1) {
         offset_size = offset_tbl_size_bottom;
-        level = lv5e_level_table_level(&fdata_all_buffer->level_table, offset_size);
-        tmp_out = lhdc_enc_lossy_freq_level(fdata_all_buffer, level);
+        tmp_out = lhdc_enc_lossy_freq_level(fdata_all_buffer, offset_size);
         ncz_in = &fdata_all_buffer->fdata_enc_buffer.level.valid;
         *ncz_in = tmp_out;
         if (*ncz_in < 4) {

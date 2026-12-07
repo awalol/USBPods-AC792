@@ -35,7 +35,8 @@ static char peer_name[USBPODS_NAME_LEN];
 static u32 retry_at;
 static u32 page_started;
 static u32 ticks;
-static volatile u8 pump_queued;
+static u8 pump_queued;
+static spinlock_t pump_lock;
 static spinlock_t snapshot_lock;
 static struct usbpods_bt_snapshot snapshot;
 static struct usbpods_scan_entry scan_results[USBPODS_SCAN_COUNT];
@@ -980,16 +981,41 @@ static void bt_tick(void *unused)
 static void pump_dispatch(void *unused)
 {
     usbpods_audio_pump(NULL);
+    /* Keep one coalesced callback across the active pump. The periodic timer
+     * is a backstop if a media-ready notification arrived while it ran. */
+    spin_lock(&pump_lock);
     pump_queued = 0;
+    spin_unlock(&pump_lock);
 }
+
+static void request_pump(void)
+{
+    spin_lock(&pump_lock);
+    u8 post = !pump_queued;
+    pump_queued = 1;
+    spin_unlock(&pump_lock);
+    if (post && bt_post(pump_dispatch, NULL)) {
+        /* Leave the queued payload intact. The 5 ms timer will retry. */
+        spin_lock(&pump_lock);
+        pump_queued = 0;
+        spin_unlock(&pump_lock);
+    }
+}
+
+#if USBPODS_LHDC_SOURCE
+void usbpods_bt_media_ready(void)
+{
+    /* A running LHDC encoder already has a native A2DP START. */
+    if (ready) {
+        request_pump();
+    }
+}
+#endif
 
 static void pump_tick(void *unused)
 {
-    if (ready && !pump_queued) {
-        pump_queued = 1;
-        if (bt_post(pump_dispatch, NULL)) {
-            pump_queued = 0;
-        }
+    if (ready) {
+        request_pump();
     }
 }
 

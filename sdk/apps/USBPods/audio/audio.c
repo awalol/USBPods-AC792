@@ -19,16 +19,20 @@ const int config_media_24bit_enable = 1;
 #define LHDC_HEADER_BYTES 2
 #define LHDC_QUEUE_DEPTH 2
 #define LHDC_PAYLOAD_BYTES (MEDIA_PACKET_BYTES - LHDC_HEADER_BYTES)
+/* ~57 ms of PCM at 96 kHz/24-bit/stereo, without changing startup prefill. */
+#define LHDC_PCM_BUFFER_BYTES (32 * 1024)
 
 struct lhdc_config {
     u32 rate;
     u16 mtu;
     u16 samples;
+    u16 frame_us;
     u8 bits;
     u8 quality;
 };
 
 struct lhdc_payload {
+    u32 ready_us;
     u16 len;
     u8 frames;
     u8 data[LHDC_PAYLOAD_BYTES];
@@ -49,6 +53,9 @@ static u8 lhdc_head;
 static u8 lhdc_count;
 static u8 lhdc_seq;
 static u32 lhdc_encode_max_us;
+static u32 lhdc_encode_late;
+static u32 lhdc_queue_full;
+static u32 lhdc_queue_max_us;
 static void lhdc_task(void *unused);
 #endif
 
@@ -59,7 +66,20 @@ extern int bt_source_a2dp_send_media_packet(void *priv, u8 *data, int len,
 extern int bt_get_source_send_a2dp_buf_size(void);
 
 static spinlock_t pcm_lock;
+#if USBPODS_PCM_BUFFER_BYTES == 0 || (USBPODS_PCM_BUFFER_BYTES & (USBPODS_PCM_BUFFER_BYTES - 1))
+#error USBPODS_PCM_BUFFER_BYTES must be a power of two
+#endif
+#if USBPODS_LHDC_SOURCE
+#if LHDC_PCM_BUFFER_BYTES < USBPODS_PCM_BUFFER_BYTES || (LHDC_PCM_BUFFER_BYTES & (LHDC_PCM_BUFFER_BYTES - 1))
+#error LHDC_PCM_BUFFER_BYTES must be a power of two and at least the SBC capacity
+#endif
+static u8 pcm_ring[LHDC_PCM_BUFFER_BYTES] __attribute__((aligned(32)));
+#else
 static u8 pcm_ring[USBPODS_PCM_BUFFER_BYTES] __attribute__((aligned(32)));
+#endif
+/* Power-of-two sizes keep cursor wrap equivalent to ring offset wrap. */
+static u32 pcm_capacity = USBPODS_PCM_BUFFER_BYTES;
+static u32 pcm_peak;
 static u32 read_pos;
 static u32 write_pos;
 static u32 input_epoch;
@@ -190,25 +210,29 @@ void usbpods_audio_rx(void *priv, void *data, int len)
     u8 wake = 0;
 #endif
     spin_lock(&pcm_lock);
-    if (usb_enabled && (len <= 0 || (u32)len > sizeof(pcm_ring) || len % usb_frame_bytes)) {
+    if (usb_enabled && (len <= 0 || (u32)len > pcm_capacity || len % usb_frame_bytes)) {
         malformed_packets++;
     } else if (usb_enabled && codec_active) {
         u32 used = write_pos - read_pos;
-        if (used + len > sizeof(pcm_ring)) {
-            u32 dropped = used + len - sizeof(pcm_ring);
+        if (used + len > pcm_capacity) {
+            u32 dropped = used + len - pcm_capacity;
             dropped = (dropped + usb_frame_bytes - 1) / usb_frame_bytes * usb_frame_bytes;
             read_pos += dropped;
             overflow_bytes += dropped;
         }
-        u32 offset = write_pos % sizeof(pcm_ring);
-        u32 first = MIN((u32)len, sizeof(pcm_ring) - offset);
+        u32 offset = write_pos & (pcm_capacity - 1);
+        u32 first = MIN((u32)len, pcm_capacity - offset);
         memcpy(pcm_ring + offset, data, first);
         memcpy(pcm_ring, (u8 *)data + first, len - first);
         write_pos += len;
+        used = write_pos - read_pos;
+        if (used > pcm_peak) {
+            pcm_peak = used;
+        }
 #if USBPODS_LHDC_SOURCE
         wake = lhdc_active && !lhdc_error && lhdc_count < LHDC_QUEUE_DEPTH &&
                (USBPODS_PCM_RATE(usb_format) != lhdc_config.rate ||
-                write_pos - read_pos >= lhdc_config.samples * usb_frame_bytes);
+                used >= lhdc_config.samples * usb_frame_bytes);
 #endif
     } else if (usb_enabled) {
         /* USB can stream while headphones are still pairing. Keep those
@@ -241,11 +265,17 @@ void usbpods_audio_software_volume(u8 volume)
 /* Return sign-extended samples in S24 units, including S16 scaled by 256. */
 static void pcm_read_locked(u8 *dest, u32 len)
 {
-    u32 offset = read_pos % sizeof(pcm_ring);
-    u32 first = MIN(len, sizeof(pcm_ring) - offset);
+    u32 offset = read_pos & (pcm_capacity - 1);
+    u32 first = MIN(len, pcm_capacity - offset);
     memcpy(dest, pcm_ring + offset, first);
     memcpy(dest + first, pcm_ring, len - first);
     read_pos += len;
+}
+
+static inline s32 pcm_scale(s32 raw, u16 scale)
+{
+    /* Split the product to keep full S24 precision without 64-bit division. */
+    return (raw / 10000) * scale + (raw % 10000) * scale / 10000;
 }
 
 static int read_stereo(u32 epoch, s32 out[2])
@@ -271,8 +301,7 @@ static int read_stereo(u32 epoch, s32 out[2])
         } else {
             raw = (s16)raw * 256;
         }
-        /* Split the product to keep full S24 precision without 64-bit division. */
-        out[ch] = (raw / 10000) * scale[ch] + (raw % 10000) * scale[ch] / 10000;
+        out[ch] = pcm_scale(raw, scale[ch]);
     }
     return 1;
 }
@@ -362,12 +391,14 @@ static void stop_pipeline(void)
 #endif
 }
 
-static void start_pipeline(void)
+static void start_pipeline(u32 capacity)
 {
     reset_pipeline();
     timestamp = 0;
     spin_lock(&pcm_lock);
     read_pos = write_pos = 0;
+    pcm_peak = 0;
+    pcm_capacity = capacity;
     pump_epoch = input_epoch;
     codec_active = 1;
     spin_unlock(&pcm_lock);
@@ -407,7 +438,7 @@ int a2dp_sbc_encoder_init(void *param)
     sample_rate = rates[cfg->frequency];
     sample_bits = 16;
     frame_samples = ((encoder.blocks + 1) * 4) * (encoder.subbands ? 8 : 4);
-    start_pipeline();
+    start_pipeline(USBPODS_PCM_BUFFER_BYTES);
     printf("USBPods: SBC %uHz mode=%u bitpool=%u samples/frame=%u\n",
            sample_rate, encoder.mode, encoder.bitpool, frame_samples);
     struct usbpods_bt_snapshot peer;
@@ -466,12 +497,14 @@ int usbpods_lhdc_stream_start(const u8 *addr)
     sample_rate = config.rate;
     sample_bits = config.bits;
     frame_samples = config.samples = samples;
+    config.frame_us = samples * 1000000u / config.rate;
     bool hw_fft = lhdcv5_enc_uses_hw_fft(encoder);
     lhdc_seq = 0;
     usbpods_codec_negotiated_lhdc(format, bitrate);
-    start_pipeline();
+    start_pipeline(LHDC_PCM_BUFFER_BYTES);
     spin_lock(&pcm_lock);
     lhdc_encode_max_us = 0;
+    lhdc_encode_late = lhdc_queue_full = lhdc_queue_max_us = 0;
     lhdc_config = config;
     lhdc_pending = encoder;
     lhdc_active = 1;
@@ -503,22 +536,49 @@ static int send_packet(void)
 }
 
 #if USBPODS_LHDC_SOURCE
-/* Matching PCM at unity gain is already in the encoder's packed format. */
-static int lhdc_read_direct(u32 epoch, u8 *dest, unsigned int samples, u8 frame_bytes)
+/* Read a whole matching-format block under one lock. Apply the snapshotted
+ * channel gains to private PCM after releasing it, never in the USB IRQ. */
+static int lhdc_read_packed(u32 epoch, u8 *dest, unsigned int samples, u8 frame_bytes)
 {
     spin_lock(&pcm_lock);
     if (epoch != input_epoch) {
         spin_unlock(&pcm_lock);
         return 0;
     }
-    if (usb_frame_bytes != frame_bytes ||
-        software_volume * gain[0] != 10000 || software_volume * gain[1] != 10000) {
+    if (usb_frame_bytes != frame_bytes) {
         spin_unlock(&pcm_lock);
         return -1;
     }
-    samples = MIN(samples, (write_pos - read_pos) / frame_bytes);
+    const u16 scale[] = {gain[0] * software_volume, gain[1] * software_volume};
+    u32 available = write_pos - read_pos;
+    if (available < samples * frame_bytes) {
+        samples = available / frame_bytes;
+    }
     pcm_read_locked(dest, samples * frame_bytes);
     spin_unlock(&pcm_lock);
+
+    if (!(scale[0] | scale[1])) {
+        memset(dest, 0, samples * frame_bytes);
+    } else if (scale[0] != 10000 || scale[1] != 10000) {
+        const u8 sample_bytes = frame_bytes / 2;
+        for (unsigned int i = 0; i < samples; i++) {
+            for (unsigned int ch = 0; ch < 2; ch++, dest += sample_bytes) {
+                if (scale[ch] == 10000) {
+                    continue;
+                }
+                u32 word = dest[0] | ((u32)dest[1] << 8);
+                if (sample_bytes == 3) {
+                    word |= (u32)dest[2] << 16;
+                    word = (u32)pcm_scale((s32)(word << 8) >> 8, scale[ch]);
+                    dest[2] = word >> 16;
+                } else {
+                    word = (u32)(pcm_scale((s16)word * 256, scale[ch]) >> 8);
+                }
+                dest[0] = word;
+                dest[1] = word >> 8;
+            }
+        }
+    }
     return samples;
 }
 
@@ -584,7 +644,7 @@ static void lhdc_work(void)
         u8 sample_bytes = config.bits / 8;
         if (input_rate == config.rate) {
             u8 frame_bytes = sample_bytes * 2;
-            int direct = lhdc_read_direct(epoch, pcm + samples * frame_bytes,
+            int direct = lhdc_read_packed(epoch, pcm + samples * frame_bytes,
                                           config.samples - samples, frame_bytes);
             if (direct >= 0) {
                 samples += direct;
@@ -611,7 +671,8 @@ static void lhdc_work(void)
         u32 started = jiffies_usec();
         int ret = lhdcv5_enc_encode(encoder, pcm, config.samples * 2 * sample_bytes,
                                     result.data, config.mtu, &bytes, &frames);
-        u32 elapsed = jiffies_usec() - started;
+        u32 finished = jiffies_usec();
+        u32 elapsed = finished - started;
         samples = 0;
         spin_lock(&pcm_lock);
         if (session != lhdc_session || epoch != input_epoch) {
@@ -621,20 +682,31 @@ static void lhdc_work(void)
         if (elapsed > lhdc_encode_max_us) {
             lhdc_encode_max_us = elapsed;
         }
+        if (elapsed > config.frame_us) {
+            lhdc_encode_late++;
+        }
         if (ret != LHDC_FRET_SUCCESS || bytes > config.mtu || (bytes && (!frames || frames > 15))) {
             lhdc_error = 1;
             spin_unlock(&pcm_lock);
             printf("USBPods: LHDC V5 encode failed (%d, %u bytes, %u frames)\n", ret, bytes, frames);
             return;
         }
+        u8 notify = 0;
         if (bytes) {
+            notify = !lhdc_count;
             unsigned int tail = (lhdc_head + lhdc_count) % LHDC_QUEUE_DEPTH;
+            lhdc_queue[tail].ready_us = finished;
             lhdc_queue[tail].len = bytes;
             lhdc_queue[tail].frames = frames;
             memcpy(lhdc_queue[tail].data, result.data, bytes);
-            lhdc_count++;
+            if (++lhdc_count == LHDC_QUEUE_DEPTH) {
+                lhdc_queue_full++;
+            }
         }
         spin_unlock(&pcm_lock);
+        if (notify) {
+            usbpods_bt_media_ready();
+        }
     }
 }
 
@@ -666,11 +738,17 @@ static void lhdc_pump(unsigned int capacity, u32 epoch)
         packet[1] = lhdc_seq++;
         packet_len = payload->len + LHDC_HEADER_BYTES;
         packet_frames = payload->frames;
+        u32 queued_us = (u32)jiffies_usec() - payload->ready_us;
+        if (queued_us > lhdc_queue_max_us) {
+            lhdc_queue_max_us = queued_us;
+        }
         memcpy(packet + LHDC_HEADER_BYTES, payload->data, payload->len);
         lhdc_head = (lhdc_head + 1) % LHDC_QUEUE_DEPTH;
-        lhdc_count--;
+        u8 wake = lhdc_count-- == LHDC_QUEUE_DEPTH;
         spin_unlock(&pcm_lock);
-        wake_lhdc();
+        if (wake) {
+            wake_lhdc();
+        }
         if (!send_packet()) {
             return;
         }
@@ -795,18 +873,28 @@ void usbpods_audio_status(void)
     struct usbpods_audio_snapshot live;
     usbpods_audio_get(&live);
     u32 format = live.usb_format;
-    printf("Audio: stream=%d USB=%uHz/%u-bit Bluetooth=%uHz/%u-bit packets=%u backlog=%u bytes "
-           "overflow=%u idle-drop=%u bad-USB=%u busy=%u\n",
-           usbpods_audio_streaming(), USBPODS_PCM_RATE(format), USBPODS_PCM_BITS(format),
-           sample_rate, sample_bits, sent_packets, write_pos - read_pos,
-           overflow_bytes, idle_drop_bytes, malformed_packets, backpressure);
-#if USBPODS_LHDC_SOURCE
     spin_lock(&pcm_lock);
+    u32 backlog = write_pos - read_pos;
+    u32 peak = pcm_peak;
+    u32 capacity = pcm_capacity;
+#if USBPODS_LHDC_SOURCE
     u8 active = lhdc_active;
     u32 max_us = lhdc_encode_max_us;
+    u32 late = lhdc_encode_late;
+    u32 frame_us = lhdc_config.frame_us;
+    u32 queue_full = lhdc_queue_full;
+    u32 queue_max_us = lhdc_queue_max_us;
+#endif
     spin_unlock(&pcm_lock);
+    printf("Audio: stream=%d USB=%uHz/%u-bit Bluetooth=%uHz/%u-bit packets=%u backlog=%u bytes "
+           "pcm-peak=%u/%u overflow=%u idle-drop=%u bad-USB=%u busy=%u\n",
+           usbpods_audio_streaming(), USBPODS_PCM_RATE(format), USBPODS_PCM_BITS(format),
+           sample_rate, sample_bits, sent_packets, backlog, peak, capacity,
+           overflow_bytes, idle_drop_bytes, malformed_packets, backpressure);
+#if USBPODS_LHDC_SOURCE
     if (active) {
-        printf("Audio: LHDC V5 max encode=%u us/frame\n", max_us);
+        printf("Audio: LHDC V5 max encode=%u us/frame budget=%u us late=%u q-full=%u max queue=%u us\n",
+               max_us, frame_us, late, queue_full, queue_max_us);
     }
 #endif
 }

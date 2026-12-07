@@ -34,9 +34,9 @@ static void hw_fft_forward(unsigned int config, const lv5e_complex_t *in, lv5e_c
 /* The forward WL83 FFT returns an unnormalized, signed 29-bit result.
  * Bound the sum of magnitudes before the transform so neither component
  * of any bin can wrap. The limit leaves headroom for hardware rounding. */
-static int32_t hw_fft_normalize(int32_t value, uint32_t reciprocal, unsigned int shift) {
-  unsigned int bits = 31 - shift;
-  int64_t scaled = ((int64_t)value * reciprocal + (1LL << (bits - 1))) >> bits;
+static inline int32_t hw_fft_normalize(int32_t value, int32_t reciprocal,
+                                       unsigned int bits, int64_t rounding) {
+  int64_t scaled = ((int64_t)value * reciprocal + rounding) >> bits;
   if (scaled > INT32_MAX) {
     return INT32_MAX;
   }
@@ -46,12 +46,18 @@ static int32_t hw_fft_normalize(int32_t value, uint32_t reciprocal, unsigned int
   return (int32_t)scaled;
 }
 
+static inline uint32_t abs_u32(int32_t value) {
+  uint32_t word = (uint32_t)value;
+  uint32_t mask = 0u - (word >> 31);
+  return (word ^ mask) - mask; /* includes INT32_MIN */
+}
+
 static void hw_fft_transform(const lv5e_fft_state_t *st, lv5e_complex_t *in,
                              lv5e_complex_t *out) {
   uint64_t sum = 0;
   for (int i = 0; i < st->nfft; i++) {
-    int64_t real = in[i].r, imag = in[i].i;
-    sum += (real < 0 ? -real : real) + (imag < 0 ? -imag : imag);
+    sum += abs_u32(in[i].r);
+    sum += abs_u32(in[i].i);
   }
   unsigned int shift = 0;
   while (sum > (1u << 27)) {
@@ -65,9 +71,12 @@ static void hw_fft_transform(const lv5e_fft_state_t *st, lv5e_complex_t *in,
     }
   }
   hw_fft_forward(hw_fft_config_for_size(st->nfft), in, out);
+  const unsigned int bits = 31 - shift;
+  const int64_t rounding = 1LL << (bits - 1);
+  const int32_t reciprocal = (int32_t)st->hw_reciprocal_q31;
   for (int i = 0; i < st->nfft; i++) {
-    out[i].r = hw_fft_normalize(out[i].r, st->hw_reciprocal_q31, shift);
-    out[i].i = hw_fft_normalize(out[i].i, st->hw_reciprocal_q31, shift);
+    out[i].r = hw_fft_normalize(out[i].r, reciprocal, bits, rounding);
+    out[i].i = hw_fft_normalize(out[i].i, reciprocal, bits, rounding);
   }
 }
 

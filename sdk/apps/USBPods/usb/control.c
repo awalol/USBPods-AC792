@@ -119,7 +119,7 @@ u16 usbpods_control_get(u8 id, u8 *out, u16 capacity)
         break;
     case 4:
         put16(data, 3);
-        memcpy(data + 2, "AC7925BE-5", 10);
+        memcpy(data + 2, "AC7925BE-6", 10);
         break;
     case 5:
         data[0] = settings.slot + 1;

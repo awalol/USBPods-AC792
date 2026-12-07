@@ -38,6 +38,18 @@ float lv5e_level_table_level(lv5e_level_table_t *t, int32_t offset_idx) {
   return t->cache[offset_idx];
 }
 
+lv5e_quant_level_t lv5e_level_table_quant(lv5e_level_table_t *t, int32_t offset_idx) {
+  lv5e_quant_level_t *q = &t->quant[offset_idx];
+  if (!q->threshold) {
+    const float level = lv5e_level_table_level(t, offset_idx);
+    q->multiplier = (int32_t)(level * (float)(1 << 30));
+    /* The original test was 2*x >= trunc(1.0f / level) (symmetric
+     * for negative x). Round that integer threshold up when halving. */
+    q->threshold = ((int32_t)(1.0f / level) + 1) / 2;
+  }
+  return *q;
+}
+
 void lv5e_level_table_init(lv5e_level_table_t *t, int32_t size, int32_t resolution,
                            int32_t hz, int32_t ms) {
   float offset_max = 30.0f;
@@ -45,6 +57,7 @@ void lv5e_level_table_init(lv5e_level_table_t *t, int32_t size, int32_t resoluti
 
   t->start = 1;
   memset(t->cache, 0, sizeof(t->cache));
+  memset(t->quant, 0, sizeof(t->quant));
 
   if (ms % 25 == 0 && ms <= 100) {
     switch (resolution) {

@@ -130,6 +130,10 @@ void usbpods_audio_rx(void *priv, void *data, int len);
 void usbpods_audio_volume(u16 left, u16 right);
 void usbpods_audio_software_volume(u8 volume);
 void usbpods_audio_pump(void *unused);
+#if USBPODS_LHDC_SOURCE
+/* Called by the encoder task, never by USB IRQ. Sends remain on btstack. */
+void usbpods_bt_media_ready(void);
+#endif
 void usbpods_audio_status(void);
 int usbpods_audio_streaming(void);
 

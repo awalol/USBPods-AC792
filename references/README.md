@@ -28,3 +28,6 @@
 - [LHDC 任务注册](2026-12-07-ac7925be-lhdc-task-registration.md)记录任务表配置和 `task_create()` 启动路径。
 - [LHDC START 硬件 FFT 崩溃](2026-12-07-ac7925be-lhdc-start-fft-crash.md)记录解码库配置段未进入刷机镜像的定位、修复和验证。
 - [LHDC 硬件 FFT 缩放](2026-12-07-ac7925be-lhdc-hw-fft-scaling.md)记录 WL83 输出回绕、FFT 缩放补偿和板端硬件选路。
+- [LHDC PCM 溢出与编码开销](2026-12-07-ac7925be-lhdc-pcm-overflow.md)记录溢出计数语义、编码优化、缓冲和主机验证，以及待上板对比的指标。
+- [LHDC 溢出第二轮编码与发送调度优化](2026-12-07-ac7925be-lhdc-event-pump.md)记录旧固件持续溢出的 HID 观测、事件驱动 A2DP pump 和批量音量处理，以及尚待刷入验证的 AC7925BE-6 候选固件。
+- [AC7925BE-6 的 LHDC 板端溢出复测](2026-12-07-ac7925be-lhdc-v6-board.md)记录刷写、96 kHz／24 位／1 Mbps 播放验证，以及缓冲容量与延迟的区别。

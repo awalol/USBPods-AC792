@@ -185,7 +185,13 @@ void lv5e_fft_check_hw(lv5e_fft_state_t *st, lv5e_complex_t *in, lv5e_complex_t 
 /* ------------------------------------------------------------------ */
 
 typedef struct {
+  int32_t multiplier;
+  int32_t threshold;
+} lv5e_quant_level_t;
+
+typedef struct {
   float cache[512];
+  lv5e_quant_level_t quant[512];
   int32_t start;
   float jump;
 } lv5e_level_table_t;
@@ -193,6 +199,7 @@ typedef struct {
 void lv5e_level_table_init(lv5e_level_table_t *t, int32_t size, int32_t resolution,
                            int32_t hz, int32_t ms);
 float lv5e_level_table_level(lv5e_level_table_t *t, int32_t offset_idx);
+lv5e_quant_level_t lv5e_level_table_quant(lv5e_level_table_t *t, int32_t offset_idx);
 
 /* ------------------------------------------------------------------ */
 /* frame header + segment settings                                     */

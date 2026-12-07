@@ -64,7 +64,8 @@ struct sys_event;
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
 #define USBPODS_PCM_BUFFER_BYTES (16 * 1024)
 #define USBPODS_LHDC_SOURCE 1
-static unsigned long jiffies_usec(void) { return 0; }
+static u32 clock_us, mock_encode_us;
+static u32 jiffies_usec(void) { return (clock_us += mock_encode_us); }
 #define AUDIO_SAMPLE_FMT_24BIT 1
 #define AUDIO_ONLY_RESAMPLE 1
 #define SET_RESAMPLE_TYPE(fmt, type) (((fmt) << 4) | (type))
@@ -78,8 +79,8 @@ static int audio_src_base_frame_resample(void *src, struct resample_frame *in,
 """
 
 tests = r"""
-#ifdef USBPODS_LHDC_HW_FFT
 #include "lhdcv5_int.h"
+#ifdef USBPODS_LHDC_HW_FFT
 static unsigned int fft_calls;
 static int fft_bad_direction;
 
@@ -158,8 +159,11 @@ unsigned int sbc_encode(sbc_t *sbc, const void *in, size_t len,
                        void *out, size_t capacity, unsigned int *written) { abort(); }
 static int sdk_capacity = 646;
 int bt_get_source_send_a2dp_buf_size(void) { return sdk_capacity; }
+static unsigned int media_ready_posts;
+void usbpods_bt_media_ready(void) { media_ready_posts++; }
 
 static unsigned int sent_frames, sent_payloads, sent_bytes, retries;
+static u32 payload_hash;
 static u8 failed_payload[754];
 static int failed_len;
 
@@ -197,25 +201,28 @@ int bt_source_a2dp_send_media_packet(void *priv, u8 *data, int len,
         assert(failed_len == len && !memcmp(failed_payload, data, len));
     }
 #ifdef VERIFY_DECODE
-    size_t offset = 2;
-    for (int i = 0; i < frames; i++) {
-        union { s16 s16_samples[960]; s32 s24_samples[960]; } output;
-        size_t consumed = 0;
-        u32 generated = 0;
-        lhdc_dec_frame_info_t info;
-        assert(offset < (size_t)len);
-        lhdc_dec_ret_t ret = lhdc_dec_decode_frame(decoder, data + offset,
-            len - offset, &output, frame_samples, &consumed, &generated, &info);
-        assert(ret == LHDC_DEC_OK && generated == frame_samples && consumed);
-        assert(info.sample_rate == sample_rate && info.channels == 2);
-        for (unsigned int j = 0; j < frame_samples * 2; j++) {
-            int decoded = sample_bits == 24 ? output.s24_samples[j] >> 8 : output.s16_samples[j];
-            if (abs(decoded) > 500) audible = 1;
+    if (decoder) {
+        size_t offset = 2;
+        for (int i = 0; i < frames; i++) {
+            union { s16 s16_samples[960]; s32 s24_samples[960]; } output;
+            size_t consumed = 0;
+            u32 generated = 0;
+            lhdc_dec_frame_info_t info;
+            assert(offset < (size_t)len);
+            lhdc_dec_ret_t ret = lhdc_dec_decode_frame(decoder, data + offset,
+                len - offset, &output, frame_samples, &consumed, &generated, &info);
+            assert(ret == LHDC_DEC_OK && generated == frame_samples && consumed);
+            assert(info.sample_rate == sample_rate && info.channels == 2);
+            for (unsigned int j = 0; j < frame_samples * 2; j++) {
+                int decoded = sample_bits == 24 ? output.s24_samples[j] >> 8 : output.s16_samples[j];
+                if (abs(decoded) > 500) audible = 1;
+            }
+            offset += consumed;
         }
-        offset += consumed;
+        assert(offset == (size_t)len);
     }
-    assert(offset == (size_t)len);
 #endif
+    for (int i = 2; i < len; i++) payload_hash = (payload_hash ^ data[i]) * 16777619u;
     sent_frames += frames;
     sent_payloads++;
     sent_bytes += len - 2;
@@ -225,6 +232,8 @@ int bt_source_a2dp_send_media_packet(void *priv, u8 *data, int len,
 static unsigned int verify_stream(u32 bitrate)
 {
     sent_frames = sent_payloads = sent_bytes = retries = 0;
+    payload_hash = 2166136261u;
+    unsigned int original_posts = media_ready_posts;
     u32 format = usbpods_lhdc_source_format(NULL);
     unsigned int rate = USBPODS_PCM_RATE(format), bits = USBPODS_PCM_BITS(format);
     usbpods_audio_usb_format(rate, 2, bits, 1);
@@ -258,6 +267,7 @@ static unsigned int verify_stream(u32 bitrate)
     assert(fft_calls > probe_calls);
 #endif
     assert(retries == 1 && sent_frames >= 78 && sent_frames <= 80 && !overflow_bytes);
+    assert(media_ready_posts > original_posts);
     if (bitrate >= 900000) assert(sent_frames == sent_payloads);
     struct usbpods_audio_snapshot live;
     usbpods_audio_get(&live);
@@ -270,9 +280,10 @@ static unsigned int verify_stream(u32 bitrate)
     assert(audible);
     lhdc_dec_free_window();
     free(workspace);
+    decoder = NULL;
 #endif
-    printf("%u Hz/%u-bit, %u kbps: %u frames in %u packets (%u encoded bytes)\n",
-           rate, bits, bitrate / 1000, sent_frames, sent_payloads, sent_bytes);
+    printf("%u Hz/%u-bit, %u kbps: %u frames in %u packets (%u encoded bytes, hash=%08x)\n",
+           rate, bits, bitrate / 1000, sent_frames, sent_payloads, sent_bytes, payload_hash);
     return sent_bytes;
 }
 
@@ -285,12 +296,14 @@ static void verify_worker_lifecycle(void)
     assert(!usbpods_lhdc_stream_start(NULL));
     unsigned int length = frame_samples * 2 * (bits / 8);
     unsigned int original_packets = sent_payloads;
+    unsigned int original_posts = media_ready_posts;
     usbpods_audio_rx(NULL, pcm, length);
     usbpods_audio_pump(NULL);
     assert(sent_payloads == original_packets && !lhdc_count);
     for (unsigned int i = 0; i < 4; i++) usbpods_audio_rx(NULL, pcm, length);
     run_encoding_task();
     assert(lhdc_count == LHDC_QUEUE_DEPTH && write_pos > read_pos);
+    assert(media_ready_posts == original_posts + 1); /* Empty-to-ready, not one per payload. */
 
     /* An input epoch discards both queued media and incomplete PCM. */
     usbpods_audio_usb_format(rate, 2, bits, 0);
@@ -309,6 +322,103 @@ static void verify_worker_lifecycle(void)
     a2dp_sbc_encoder_init(NULL);
     run_encoding_task();
     assert(!lhdc_pending && !lhdc_count && !usbpods_audio_streaming());
+}
+
+static void verify_lhdc_pcm_jitter_buffer(void)
+{
+    sent_frames = sent_payloads = sent_bytes = retries = 0;
+    u32 format = usbpods_lhdc_source_format(NULL);
+    u32 rate = USBPODS_PCM_RATE(format), bits = USBPODS_PCM_BITS(format);
+    assert(rate == 96000 && bits == 24);
+    usbpods_audio_usb_format(rate, 2, bits, 1);
+    assert(!usbpods_lhdc_stream_start(NULL));
+
+    /* 10 frames exceed the former 16 KiB ring, but fit the 32 KiB LHDC ring. */
+    u8 pcm[2880] = {0};
+    for (int i = 0; i < 10; i++) usbpods_audio_rx(NULL, pcm, sizeof(pcm));
+    assert(!overflow_bytes && write_pos - read_pos == 28800);
+    assert(pcm_capacity == LHDC_PCM_BUFFER_BYTES && pcm_peak == 28800);
+
+    mock_encode_us = 5500;
+    for (int i = 0; i < 8; i++) {
+        run_encoding_task();
+        usbpods_audio_pump(NULL);
+    }
+    mock_encode_us = 0;
+    assert(!overflow_bytes && read_pos == write_pos && sent_frames == 10);
+    assert(lhdc_encode_late == 10 && lhdc_encode_max_us == 5500 && lhdc_queue_full);
+
+    /* Exercise both physical ring wrap and a 32-bit cursor wrap off a
+     * six-byte boundary. Dropped bytes must remain whole stereo frames. */
+    read_pos = write_pos = UINT32_MAX - 7;
+    for (unsigned int i = 0; i < sizeof(pcm); i++) pcm[i] = (u8)i;
+    for (int i = 0; i < 12; i++) usbpods_audio_rx(NULL, pcm, sizeof(pcm));
+    assert(overflow_bytes == 1794 && write_pos - read_pos == 32766);
+    u8 first[12];
+    pcm_read_locked(first, sizeof(first));
+    assert(!memcmp(first, pcm + 1794, sizeof(first)));
+    overflow_bytes = 0;
+    a2dp_sbc_encoder_init(NULL);
+    run_encoding_task();
+}
+
+static void verify_quant_levels(void)
+{
+    lv5e_level_table_t t;
+    const int rates[] = {44100, 48000, 96000};
+    for (unsigned int r = 0; r < ARRAY_SIZE(rates); r++) {
+        for (int bits = 16; bits <= 24; bits += 8) {
+            lv5e_level_table_init(&t, rates[r] == 96000 ? 480 : 240, bits, rates[r], 50);
+            for (int i = 0; i < 512; i++) {
+                float level = lv5e_level_table_level(&t, i);
+                lv5e_quant_level_t q = lv5e_level_table_quant(&t, i);
+                int64_t old = (int64_t)(2.0f * 0.5f / level);
+                assert(q.threshold > 0 && q.multiplier == (int32_t)(level * (float)(1 << 30)));
+                assert((int64_t)q.threshold * 2 >= old && (int64_t)(q.threshold - 1) * 2 < old);
+            }
+        }
+    }
+}
+
+static void verify_packed_gain(void)
+{
+    /* Include full-scale negatives, odd negatives/fractions, and separate L/R.
+     * A block should match the legacy one-sample path byte for byte. */
+    const u8 input[] = {
+        0x00, 0x00, 0x80, 0x7f, 0x00, 0x00, 0xcd, 0x81, 0xfe, 0x01, 0xff, 0x7f,
+        0x01, 0x80, 0x00, 0xff, 0xff, 0xff,
+    };
+    for (u8 frame_bytes = 4; frame_bytes <= 6; frame_bytes += 2) {
+        const u8 bytes = frame_bytes / 2;
+        usbpods_audio_usb_format(96000, 2, bytes * 8, 1);
+        for (int mode = 0; mode < 4; mode++) {
+            usbpods_audio_volume(mode == 0 ? 100 : mode == 3 ? 63 : 0,
+                                 mode == 1 ? 0 : 100);
+            usbpods_audio_software_volume(mode <= 2 ? 100 : 73);
+            /* Store 3 frames only; arrange for the block to cross the ring boundary. */
+            read_pos = write_pos = pcm_capacity - 4;
+            const u32 start = read_pos;
+            codec_active = 1;
+            usbpods_audio_rx(NULL, (void *)input, 3 * frame_bytes);
+            u8 packed[18];
+            assert(lhdc_read_packed(input_epoch, packed, 3, frame_bytes) == 3);
+            assert(read_pos == write_pos);
+            read_pos = start;
+            for (int i = 0; i < 3; i++) {
+                s32 samples[2];
+                assert(read_stereo(input_epoch, samples));
+                for (int ch = 0; ch < 2; ch++) {
+                    u32 expected = bytes == 3 ? samples[ch] : samples[ch] >> 8;
+                    for (int b = 0; b < bytes; b++) {
+                        assert(packed[i * frame_bytes + ch * bytes + b] == (u8)(expected >> (8 * b)));
+                    }
+                }
+            }
+            assert(lhdc_read_packed(input_epoch - 1, packed, 1, frame_bytes) == 0);
+            assert(lhdc_read_packed(input_epoch, packed, 1, frame_bytes == 4 ? 6 : 4) == -1);
+            codec_active = 0;
+        }
+    }
 }
 
 int main(void)
@@ -458,7 +568,10 @@ int main(void)
     assert(usbpods_lhdc_source_format(NULL) == USBPODS_PCM_FORMAT(96000, 24));
     assert(verify_stream(1000000) > bytes_400);
     verify_worker_lifecycle();
-    puts("PASS: LHDC V5 through 1000 kbps, peer and MTU limits, SBC fallback, worker queue/format/restart and send retry");
+    verify_lhdc_pcm_jitter_buffer();
+    verify_quant_levels();
+    verify_packed_gain();
+    puts("PASS: LHDC V5 through 1000 kbps, peer/MTU limits, fallback, worker lifecycle, send retry, jitter buffer and quantizer");
     return 0;
 }
 """
@@ -469,10 +582,11 @@ with tempfile.TemporaryDirectory(prefix="usbpods-lhdc-") as tmp:
     probe.write_text("\n".join((preamble, header, combined, tests)), encoding="utf-8")
     exe = tmp / "probe.exe"
     flags = ["-std=c11", "-O2", "-fwrapv", "-DLHDCV5_MAX_SAMPLE_RATE=96000",
-             f"-I{app / 'audio'}", f"-I{sdk / 'include_lib/media'}", f"-I{encoder / 'include'}"]
+             f"-I{app / 'audio'}", f"-I{sdk / 'include_lib/media'}",
+             f"-I{encoder / 'include'}", f"-I{encoder / 'src'}"]
     files = [probe, *sorted((encoder / "src").glob("*.c"))]
     if args.mock_wl83_fft:
-        flags.extend(["-DUSBPODS_LHDC_HW_FFT=1", f"-I{encoder / 'src'}"])
+        flags.append("-DUSBPODS_LHDC_HW_FFT=1")
     if args.decoder is not None:
         decoder = args.decoder.resolve()
         flags.extend(["-DVERIFY_DECODE", "-DLHDC_HOST_BUILD", f"-I{decoder}"])
