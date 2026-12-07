@@ -1,0 +1,3 @@
+[submodule "sdk/apps/USBPods/web"]
+	path = sdk/apps/USBPods/web
+	url = https://github.com/awalol/usbpods-ac792-web.git

@@ -64,9 +64,9 @@ USB Speaker，44.1 / 48 / 96 kHz，16 / 24 位，立体声
   → 蓝牙耳机
 ```
 
-SBC 跟随耳机协商的采样率、blocks、subbands、channel mode、allocation 和 bitpool。
-USB 固定为 48 kHz。SBC 为 44.1/32/16 kHz 时使用 16-tap Q15 多相滤波；
-48 kHz 时直接通过。主机的左右音量和静音通过 PCM 增益实现。
+在主机的 USB 音频设置中选择采样率和位深。蓝牙优先跟随主机的格式，
+采样率不同时使用杰理硬件 SRC。SBC 输入为 16 位 PCM，LHDC V5 可协商 16 或 24 位。
+切换格式可能触发耳机重连。主机的左右音量和静音通过 PCM 增益实现。
 
 USB 回调不编码、不写 Flash；蓝牙 API 和编码操作在 `btstack` 任务中执行。
 应用设置使用 SDK `syscfg` 的用户 VM ID 1，带 magic、版本和 CRC，
@@ -116,11 +116,15 @@ Bluetooth 状态把 `ACL`、`encrypted` 和 `A2DP` 分开显示。
 
 ## 网页配置与实际 codec
 
-在仓库根目录运行：
+网页配置工具为独立 Git 子模块（`sdk/apps/USBPods/web`，使用 `pnpm` 与 Material Design 3 构建）。在仓库根目录运行：
 
 ```powershell
-python -m http.server 8765 --bind 127.0.0.1 --directory sdk/apps/USBPods/web
+git submodule update --init --recursive
+pnpm --dir sdk/apps/USBPods/web install
+pnpm --dir sdk/apps/USBPods/web dev
 ```
+
+也可执行 `pnpm --dir sdk/apps/USBPods/web build` 生成静态产物到 `sdk/apps/USBPods/web/dist`。
 
 打开 `http://localhost:8765`，Chrome/Edge 选择 WebHID，授权 `USBPods AC7925BE`。
 可以扫描/选择配对、管理两个槽、连接/断开、设置 codec 偏好和 LHDC V5 目标码率（256、400、500、900、1000 kbps）、保存、进入杰理下载模式。码率更改在下次连接时生效，页面同时显示目标和实际码率。

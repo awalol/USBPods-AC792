@@ -55,11 +55,14 @@ Windows 构建使用杰理 pi32v2 工具链（默认路径 `C:\JL\pi32\bin`）�
 ## 配对与播放
 
 1. 用 USB 数据线连接设备和电脑，将耳机置于配对模式。
-2. 在仓库根目录启动网页配置工具。
+2. 网页配置工具位于独立子模块 `sdk/apps/USBPods/web`（首次拉取请执行 `git submodule update --init --recursive`），使用 `pnpm` 启动本地服务：
 
    ```powershell
-   python -m http.server 8765 --bind 127.0.0.1 --directory sdk/apps/USBPods/web
+   pnpm --dir sdk/apps/USBPods/web install
+   pnpm --dir sdk/apps/USBPods/web dev
    ```
+
+   如需静态构建，可运行 `pnpm --dir sdk/apps/USBPods/web build` 后通过 `pnpm --dir sdk/apps/USBPods/web preview` 或任意静态服务器提供 `dist/`。
 
 3. 用 Chrome 或 Edge 打开 [本地配置页](http://localhost:8765)，点「连接配置设备 · WebHID」并授权 `USBPods AC7925BE`。选择设备槽，点「扫描耳机」，在结果中选择要配对的耳机。
 4. 在电脑的声音设置中选择 `USBPods AC7925BE` 作为输出设备。
