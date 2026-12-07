@@ -7,6 +7,12 @@ USBPods 在杰理 AC7925BE 上的原生固件。它把设备变成 USB 蓝牙音
 - 可保存两个蓝牙设备槽，通过机身按键切换，也可以在网页上配对、连接和调整编码偏好。
 - 耳机的播放、切歌和音量指令可通过 USB HID 转发给电脑。
 
+## 硬件
+https://oshwhub.com/the-mystery-team/project_bgzmwrzn
+
+<img width="3052" height="2123" alt="image" src="https://github.com/user-attachments/assets/830b60ee-f5a1-43a2-b8fa-8236d19c2d95" />
+
+
 ## AC792 硬件资源
 
 - **处理器**为双核浮点 DSP，AC792N 系列规格最高 320 MHz，USBPods 当前系统时钟配置为 192 MHz。
