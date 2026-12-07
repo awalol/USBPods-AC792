@@ -1,14 +1,15 @@
-"""Exercise the LHDC V5 Source selection and PCM pump with the C encoder.
+"""Exercise the LHDC V5 Source selection and separate encoder/media pumps.
 
 Pass the reference ESP32 repository's external/lhdc-v5 directory to also
-decode every packet with its decoder.
+decode every packet with its decoder. --mock-wl83-fft models the SDK FFT ABI
+with a normalized DFT. It does not exercise the WL83 peripheral.
 """
 
+import argparse
 from pathlib import Path
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 
 
@@ -18,6 +19,10 @@ encoder = app / "third_party/lhdcv5"
 cc = shutil.which("gcc") or shutil.which("clang")
 if not cc:
     raise SystemExit("A host C compiler is required")
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("decoder", type=Path, nargs="?")
+parser.add_argument("--mock-wl83-fft", action="store_true")
+args = parser.parse_args()
 
 sources = ["audio/lhdc_source.c", "audio/audio.c", "audio/codec.c"]
 combined = "\n".join((app / src).read_text(encoding="utf-8") for src in sources)
@@ -41,6 +46,15 @@ typedef uint32_t u32;
 typedef int16_t s16;
 typedef int32_t s32;
 typedef int spinlock_t;
+typedef unsigned int OS_SEM;
+static int os_sem_create(OS_SEM *sem, int count) { *sem = count; return 0; }
+static int os_sem_post(OS_SEM *sem) { assert(!*sem); ++*sem; return 0; }
+static int os_sem_pend(OS_SEM *sem, int timeout) { abort(); }
+static int task_create(void (*entry)(void *), void *arg, const char *name)
+{
+    assert(entry && !arg && !strcmp(name, "usbpods_lhdc"));
+    return 0;
+}
 struct sys_event;
 #define spin_lock(x) ((void)(x))
 #define spin_unlock(x) ((void)(x))
@@ -64,6 +78,52 @@ static int audio_src_base_frame_resample(void *src, struct resample_frame *in,
 """
 
 tests = r"""
+#ifdef USBPODS_LHDC_HW_FFT
+#include "lhdcv5_int.h"
+static unsigned int fft_calls;
+static int fft_bad_direction;
+
+void hw_fft_run(unsigned int config, const int *in, int *out)
+{
+    const int nfft = (config >> 16) & 0xfff;
+    assert((nfft == 120 && config == 0x20783300u) ||
+           (nfft == 240 && config == 0x20f03410u));
+    assert(in != out);
+    fft_calls++;
+    /* Model a different hardware scale so we also exercise compensation. */
+    int divisor = nfft == 120 ? 128 : 256;
+    for (int k = 0; k < nfft; k++) {
+        double angle = (fft_bad_direction ? 1 : -1) * 2 * 3.141592653589793 * k / nfft;
+        double step_r = cos(angle), step_i = sin(angle), wr = 1, wi = 0;
+        double re = 0, im = 0;
+        for (int j = 0; j < nfft; j++) {
+            re += in[2 * j] * wr - in[2 * j + 1] * wi;
+            im += in[2 * j] * wi + in[2 * j + 1] * wr;
+            double next_wr = wr * step_r - wi * step_i;
+            wi = wi * step_r + wr * step_i;
+            wr = next_wr;
+        }
+        out[2 * k] = (int)round(re / divisor);
+        out[2 * k + 1] = (int)round(im / divisor);
+    }
+}
+
+static void verify_fft_fallback(void)
+{
+    lv5e_fft_state_t fft;
+    lv5e_complex_t in[120], out[120];
+    lv5e_fft_reset(&fft, 120, 0);
+    fft_bad_direction = 1;
+    lv5e_fft_check_hw(&fft, in, out);
+    assert(!fft.hw_gain_q24);
+    unsigned int probe_calls = fft_calls;
+    in[0].r = 12000;
+    lv5e_fft(&fft, in, out);
+    assert(fft_calls == probe_calls && abs(out[0].r - 100) < 5);
+    fft_bad_direction = 0;
+}
+#endif
+
 u32 usbpods_codec_requested_format(u8 codec) { return usbpods_audio_preferred_format(); }
 struct _avdtp_sep_ind { int placeholder; };
 const struct _avdtp_sep_ind usbpods_lhdc_sep = {0};
@@ -94,6 +154,15 @@ int bt_get_source_send_a2dp_buf_size(void) { return sdk_capacity; }
 static unsigned int sent_frames, sent_payloads, sent_bytes, retries;
 static u8 failed_payload[754];
 static int failed_len;
+
+/* Step the worker independently of the btstack pump. */
+static void run_encoding_task(void)
+{
+    while (lhdc_wake) {
+        lhdc_wake--;
+        lhdc_work();
+    }
+}
 #ifdef VERIFY_DECODE
 static lhdc_decoder_t *decoder;
 static int audible;
@@ -160,6 +229,10 @@ static unsigned int verify_stream(u32 bitrate)
     audible = 0;
 #endif
     assert(!usbpods_lhdc_stream_start(NULL));
+#ifdef USBPODS_LHDC_HW_FFT
+    unsigned int probe_calls = fft_calls;
+    assert(lhdcv5_enc_uses_hw_fft(lhdc_pending));
+#endif
     for (unsigned int f = 0; f < 80; f++) {
         u8 pcm[2880], *dest = pcm;
         for (unsigned int i = 0; i < frame_samples; i++) {
@@ -170,8 +243,12 @@ static unsigned int verify_stream(u32 bitrate)
             }
         }
         usbpods_audio_rx(NULL, pcm, dest - pcm);
+        run_encoding_task();
         usbpods_audio_pump(NULL);
     }
+#ifdef USBPODS_LHDC_HW_FFT
+    assert(fft_calls > probe_calls);
+#endif
     assert(retries == 1 && sent_frames >= 78 && sent_frames <= 80 && !overflow_bytes);
     if (bitrate >= 900000) assert(sent_frames == sent_payloads);
     struct usbpods_audio_snapshot live;
@@ -179,6 +256,7 @@ static unsigned int verify_stream(u32 bitrate)
     assert(live.codec == USBPODS_CODEC_LHDC && live.bitrate == bitrate && live.streaming);
     assert(live.rate == rate && live.bits == bits && live.frame_samples == (rate == 96000 ? 480 : 240));
     a2dp_sbc_encoder_init(NULL);
+    run_encoding_task();
     assert(!usbpods_audio_streaming());
 #ifdef VERIFY_DECODE
     assert(audible);
@@ -190,8 +268,46 @@ static unsigned int verify_stream(u32 bitrate)
     return sent_bytes;
 }
 
+static void verify_worker_lifecycle(void)
+{
+    u8 pcm[2880] = {0};
+    u32 format = usbpods_lhdc_source_format(NULL);
+    u32 rate = USBPODS_PCM_RATE(format), bits = USBPODS_PCM_BITS(format);
+    usbpods_audio_usb_format(rate, 2, bits, 1);
+    assert(!usbpods_lhdc_stream_start(NULL));
+    unsigned int length = frame_samples * 2 * (bits / 8);
+    unsigned int original_packets = sent_payloads;
+    usbpods_audio_rx(NULL, pcm, length);
+    usbpods_audio_pump(NULL);
+    assert(sent_payloads == original_packets && !lhdc_count);
+    for (unsigned int i = 0; i < 4; i++) usbpods_audio_rx(NULL, pcm, length);
+    run_encoding_task();
+    assert(lhdc_count == LHDC_QUEUE_DEPTH && write_pos > read_pos);
+
+    /* An input epoch discards both queued media and incomplete PCM. */
+    usbpods_audio_usb_format(rate, 2, bits, 0);
+    run_encoding_task();
+    usbpods_audio_pump(NULL);
+    assert(!lhdc_count && sent_payloads == original_packets && !usbpods_audio_streaming());
+
+    /* STOP followed immediately by START replaces a handoff before the
+     * worker can claim it, including when it still owns the older encoder. */
+    assert(!usbpods_lhdc_stream_start(NULL));
+    assert(!usbpods_lhdc_stream_start(NULL));
+    usbpods_audio_usb_format(rate, 2, bits, 1);
+    assert(lhdc_pending && !lhdc_count);
+    run_encoding_task();
+    assert(usbpods_audio_streaming() && !lhdc_count);
+    a2dp_sbc_encoder_init(NULL);
+    run_encoding_task();
+    assert(!lhdc_pending && !lhdc_count && !usbpods_audio_streaming());
+}
+
 int main(void)
 {
+#ifdef USBPODS_LHDC_HW_FFT
+    verify_fft_fallback();
+#endif
     struct avdtp *session = &conn.session;
     struct _avdtp_local_sep *sbc = &session->local_seps[0];
     struct _avdtp_local_sep *lhdc = &session->local_seps[1];
@@ -319,7 +435,17 @@ int main(void)
         assert(usbpods_lhdc_source_format(NULL) == formats[i]);
         assert(verify_stream(extra_bps[i]) > 0);
     }
-    puts("PASS: LHDC V5 through 1000 kbps, peer and MTU limits, session snapshot, SBC fallback, backpressure/STOP");
+    memset(session, 0, sizeof(*session));
+    cfg.lhdc_rate = USBPODS_LHDC_RATE_1000;
+    usbpods_lhdc_register(session, &usbpods_lhdc_sep);
+    session->core.discovery = 0x0134;
+    usbpods_lhdc_getcap(0, cap, &cap_len, 0);
+    usbpods_lhdc_select(session, cap, cap_len);
+    lhdc->seid_flags |= 2;
+    assert(usbpods_lhdc_source_format(NULL) == USBPODS_PCM_FORMAT(96000, 24));
+    assert(verify_stream(1000000) > bytes_400);
+    verify_worker_lifecycle();
+    puts("PASS: LHDC V5 through 1000 kbps, peer and MTU limits, SBC fallback, worker queue/format/restart and send retry");
     return 0;
 }
 """
@@ -332,8 +458,10 @@ with tempfile.TemporaryDirectory(prefix="usbpods-lhdc-") as tmp:
     flags = ["-std=c11", "-O2", "-fwrapv", "-DLHDCV5_MAX_SAMPLE_RATE=96000",
              f"-I{app / 'audio'}", f"-I{sdk / 'include_lib/media'}", f"-I{encoder / 'include'}"]
     files = [probe, *sorted((encoder / "src").glob("*.c"))]
-    if len(sys.argv) > 1:
-        decoder = Path(sys.argv[1]).resolve()
+    if args.mock_wl83_fft:
+        flags.extend(["-DUSBPODS_LHDC_HW_FFT=1", f"-I{encoder / 'src'}"])
+    if args.decoder is not None:
+        decoder = args.decoder.resolve()
         flags.extend(["-DVERIFY_DECODE", "-DLHDC_HOST_BUILD", f"-I{decoder}"])
         files.extend(sorted(decoder.glob("*.c")))
     subprocess.run([cc, *flags, *files, "-lm", "-o", exe], check=True)

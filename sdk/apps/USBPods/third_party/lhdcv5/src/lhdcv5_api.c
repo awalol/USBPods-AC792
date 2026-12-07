@@ -572,6 +572,15 @@ int32_t lhdcv5_enc_get_block_size(const lhdcv5_enc_t *h, uint32_t *samples_per_f
   return LHDC_FRET_SUCCESS;
 }
 
+bool lhdcv5_enc_uses_hw_fft(const lhdcv5_enc_t *h) {
+#ifdef USBPODS_LHDC_HW_FFT
+  return h && h->enc.lhdc_enc.ebuffer.frequency_mem.kiss_fft_cfg.hw_gain_q24;
+#else
+  (void)h;
+  return false;
+#endif
+}
+
 int32_t lhdcv5_enc_encode(lhdcv5_enc_t *h, const uint8_t *in_pcm, size_t in_pcm_len,
                           uint8_t *out_buf, size_t out_buf_len, uint32_t *written_bytes,
                           uint32_t *written_frames) {

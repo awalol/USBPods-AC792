@@ -148,6 +148,9 @@ int32_t lhdcv5_enc_init_encoder(lhdcv5_enc_t *h, uint32_t sampling_freq,
 /* Samples per frame per channel (240 / 480 / 960 depending on rate). */
 int32_t lhdcv5_enc_get_block_size(const lhdcv5_enc_t *h, uint32_t *samples_per_frame);
 
+/* True when the configured forward transform uses the hardware FFT. */
+bool lhdcv5_enc_uses_hw_fft(const lhdcv5_enc_t *h);
+
 /*
  * Encode exactly one frame of interleaved stereo PCM.
  *   in_pcm      block_size * 2 interleaved samples

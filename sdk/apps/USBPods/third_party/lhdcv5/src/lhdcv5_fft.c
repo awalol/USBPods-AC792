@@ -7,8 +7,92 @@
 #include "lhdcv5_int.h"
 
 #include <math.h>
+#include <string.h>
 
 #define KISS_PI 3.14159265358979323846264338327950288
+
+#ifdef USBPODS_LHDC_HW_FFT
+/* WL83 SDK media/hw_fft.h. The driver handles SRAM staging and serialization. */
+extern void hw_fft_run(unsigned int config, const int *in, int *out);
+
+static unsigned int hw_fft_config_for_size(int nfft) {
+  /* Forward, out-of-place complex FFT settings from the WL83 decoder's
+   * COMPLEX_FFT_NP2_CONFIG at indices 7, 9 and 11. Keep them in the app
+   * image: USBPods packaging omits the decoder's .lhdcv5_dec.data section. */
+  switch (nfft) {
+    case 120: return 0x20783300u;
+    case 240: return 0x20f03410u;
+    case 480: return 0x21e03520u;
+    default: return 0;
+  }
+}
+
+static void hw_fft_forward(unsigned int config, const lv5e_complex_t *in, lv5e_complex_t *out) {
+  hw_fft_run(config, &in->r, &out->r);
+}
+
+static int32_t hw_fft_scale(int32_t value, uint32_t gain) {
+  int64_t scaled = ((int64_t)value * gain + (1 << 23)) >> 24;
+  if (scaled > INT32_MAX) {
+    return INT32_MAX;
+  }
+  if (scaled < INT32_MIN) {
+    return INT32_MIN;
+  }
+  return (int32_t)scaled;
+}
+
+static int near_fft_value(int32_t result, int32_t expected, int32_t tolerance) {
+  int64_t error = (int64_t)result - expected;
+  return error >= -tolerance && error <= tolerance;
+}
+
+void lv5e_fft_check_hw(lv5e_fft_state_t *st, lv5e_complex_t *in, lv5e_complex_t *out) {
+  const int nfft = st->nfft;
+  const unsigned int config = hw_fft_config_for_size(nfft);
+  st->hw_gain_q24 = 0;
+  if (st->inverse || !config) {
+    return;
+  }
+  const int32_t amplitude = 1 << 28;
+  const size_t size = nfft * sizeof(*in);
+  memset(in, 0, size);
+  memset(out, 0, size);
+  in[nfft / 4] = (lv5e_complex_t){amplitude, -amplitude / 2};
+  hw_fft_forward(config, in, out);
+  uint32_t gain = out[0].r > 0 ?
+      ((int64_t)amplitude << 24) / ((int64_t)nfft * out[0].r) : 0;
+
+  /* An impulse at N/4 rotates by -90 degrees per bin. Check order, sign and
+   * gain before replacing the software FFT's normalized forward transform. */
+  int32_t real = amplitude / nfft, imag = -amplitude / (2 * nfft);
+  for (int i = 0; gain && i < nfft; i++) {
+    if (!near_fft_value(hw_fft_scale(out[i].r, gain), real, 32) ||
+        !near_fft_value(hw_fft_scale(out[i].i, gain), imag, 32)) {
+      gain = 0;
+    }
+    int32_t previous_real = real;
+    real = imag;
+    imag = -previous_real;
+  }
+
+  /* A large DC component exposes saturation at the hardware's raw scale. */
+  if (gain) {
+    const int32_t dc = 1 << 30;
+    for (int i = 0; i < nfft; i++) {
+      in[i] = (lv5e_complex_t){-dc, dc / 2};
+    }
+    hw_fft_forward(config, in, out);
+    if (!near_fft_value(hw_fft_scale(out[0].r, gain), -dc, 4096) ||
+        !near_fft_value(hw_fft_scale(out[0].i, gain), dc / 2, 4096)) {
+      gain = 0;
+    }
+  }
+  st->hw_gain_q24 = gain;
+  memset(in, 0, size);
+  memset(out, 0, size);
+}
+#endif
 
 /* ((a*b + 2^30) >> 31) fixed-point multiply used throughout */
 static inline int32_t smul(int32_t a, int32_t b) {
@@ -46,6 +130,9 @@ void lv5e_fft_reset(lv5e_fft_state_t *st, int32_t nfft, int32_t inverse) {
   int32_t i;
   st->nfft = nfft;
   st->inverse = inverse;
+#ifdef USBPODS_LHDC_HW_FFT
+  st->hw_gain_q24 = 0;
+#endif
   for (i = 0; i < nfft; i++) {
     double phase = -2.0 * KISS_PI * (double)i / (double)nfft;
     if (inverse != 0) {
@@ -398,6 +485,18 @@ static void kf_work_480(lv5e_complex_t *f_out, const lv5e_complex_t *f,
 }
 
 void lv5e_fft(lv5e_fft_state_t *cfg, const lv5e_complex_t *f_in, lv5e_complex_t *f_out) {
+#ifdef USBPODS_LHDC_HW_FFT
+  if (cfg->hw_gain_q24) {
+    hw_fft_forward(hw_fft_config_for_size(cfg->nfft), f_in, f_out);
+    if (cfg->hw_gain_q24 != (1u << 24)) {
+      for (int i = 0; i < cfg->nfft; i++) {
+        f_out[i].r = hw_fft_scale(f_out[i].r, cfg->hw_gain_q24);
+        f_out[i].i = hw_fft_scale(f_out[i].i, cfg->hw_gain_q24);
+      }
+    }
+    return;
+  }
+#endif
   switch (cfg->nfft) {
     case 120:
       kf_work_120(f_out, f_in, cfg);

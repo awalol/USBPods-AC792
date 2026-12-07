@@ -312,9 +312,10 @@ endif
 ifeq ($(LHDC),1)
 LHDC_DIR := ../../../../apps/USBPods/third_party/lhdcv5
 LHDC_SOURCES := $(wildcard $(LHDC_DIR)/src/*.c)
-c_SRC_FILES += ../../../../apps/USBPods/audio/lhdc_source.c $(LHDC_SOURCES)
+c_SRC_FILES += ../../../../apps/USBPods/audio/lhdc_source.c $(LHDC_SOURCES) \
+	../../../../audio/cpu/wl83/audio_accelerator/hw_fft.c
 INCLUDES += -I$(LHDC_DIR)/include
-DEFINES += -DUSBPODS_LHDC_SOURCE=1 -DLHDCV5_MAX_SAMPLE_RATE=96000
+DEFINES += -DUSBPODS_LHDC_SOURCE=1 -DLHDCV5_MAX_SAMPLE_RATE=96000 -DUSBPODS_LHDC_HW_FFT=1
 else ifneq ($(LHDC),0)
 $(error LHDC must be 0 or 1)
 endif

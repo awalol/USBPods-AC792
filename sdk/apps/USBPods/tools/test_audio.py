@@ -254,7 +254,7 @@ int main(void) {
     usbpods_audio_usb_format(48000, 2, 24, 1);
     for (int i = 0; i < 3; i++) usbpods_audio_rx(NULL, packed, sizeof(packed));
     usbpods_audio_pump(NULL);
-    assert(!resampler && src_opens == opens + 1 && last_pcm_sample == -1000);
+    assert(!sbc_reader.resampler && src_opens == opens + 1 && last_pcm_sample == -1000);
     a2dp_sbc_encoder_init(NULL);
     puts("PASS: SBC rate selection, sample counts, packed S24 and SRC bypass/switch, "
          "gain/mute, backpressure, overflow and idle PCM discard");

@@ -22,6 +22,9 @@ const struct task_info task_info_table[] = {
     {"btencry", 14, 512, 128},
     {"btctrler", 19, 768, 384},
     {"btstack", 18, 2048, 512},
+#if USBPODS_LHDC_SOURCE
+    {"usbpods_lhdc", 17, 2048, 0},
+#endif
     {0, 0, 0, 0, 0},
 };
 

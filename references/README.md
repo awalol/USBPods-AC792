@@ -18,6 +18,11 @@
 - [LHDC V5 网页码率设置](2026-12-06-ac7925be-lhdc-web-rate.md)：记录 USBPods 网页 256/400 kbps 目标设置、持久化迁移、AVDTP 选档及本轮验证边界。
 - [LHDC V5 扩展至 1000 kbps](2026-12-07-ac7925be-lhdc-high-rates.md)：记录 500、900 和 1000 kbps 的协议映射、主机解码和 EDGE 2 板端结果。
 - [USB 与蓝牙采样率和位深](2026-12-07-ac7925be-usb-bt-pcm-formats.md)：记录原 48 kHz／16 位限制、USB 和蓝牙格式协商，以及杰理硬件 SRC 板端验证。
+- [音频编码的任务上下文](2026-12-07-ac7925be-audio-task-context.md)记录 UAC 接收、SBC 与 LHDC 编码的执行位置，以及拆分编码和媒体发送任务的依据。
 - [应用目录精简与构建验证](2026-12-07-usbpods-app-prune.md)记录移除 SDK 示例应用后的 Windows 构建和主机测试结果。
 - [杰理核心温度传感器网页读数](2026-12-07-ac7925be-core-temperature.md)记录 VTEMP 采样、网页协议和摄氏度校准的验证边界。
 - [核心温度摄氏度显示与两点校准](2026-12-07-ac7925be-temperature-calibration.md)记录 VTEMP 读数之后新增的摄氏度估算及其验证。
+- [LHDC V5 编码 FFT](2026-12-07-ac7925be-lhdc-fft.md)记录 USBPods 的软件 FFT、杰理解码库的硬件 FFT 符号和接入验证边界。
+- [LHDC 编码任务和 WL83 硬件 FFT](2026-12-07-ac7925be-lhdc-task-hw-fft.md)记录独立编码任务、硬件 FFT 接入、软件回退及验证结果。
+- [LHDC 任务注册](2026-12-07-ac7925be-lhdc-task-registration.md)记录任务表配置和 `task_create()` 启动路径。
+- [LHDC START 硬件 FFT 崩溃](2026-12-07-ac7925be-lhdc-start-fft-crash.md)记录解码库配置段未进入刷机镜像的定位、修复和验证。
