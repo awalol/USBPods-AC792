@@ -124,6 +124,7 @@ DEFINES += $(EXT_CFLAGS) # 额外的一些定义
 # 头文件搜索路径
 INCLUDES := \
 	-I../../../../include_lib/media \
+	-I../../../../include_lib/media/cpu/wl83 \
 	-I../../../../include_lib/c++ \
 	-I../../../../include_lib/c++/include \
 	-I../../../../include_lib/newlib/include \
@@ -292,7 +293,7 @@ cxx_SRC_FILES :=
 UAC ?= 1
 LHDC ?= 1
 BTSTACK_ORIGINAL := ../../../../cpu/wl83/liba/btstack.a
-BTSTACK := $(BTSTACK_ORIGINAL)
+BTSTACK := $(BUILD_DIR)/btstack-usbpods-$(LHDC).a
 ifeq ($(OS), Windows_NT)
 PYTHON ?= python
 OPT := $(TOOL_DIR)/opt.exe
@@ -313,8 +314,7 @@ LHDC_DIR := ../../../../apps/USBPods/third_party/lhdcv5
 LHDC_SOURCES := $(wildcard $(LHDC_DIR)/src/*.c)
 c_SRC_FILES += ../../../../apps/USBPods/audio/lhdc_source.c $(LHDC_SOURCES)
 INCLUDES += -I$(LHDC_DIR)/include
-DEFINES += -DUSBPODS_LHDC_SOURCE=1 -DLHDCV5_MAX_SAMPLE_RATE=48000
-BTSTACK := $(BUILD_DIR)/btstack-lhdc.a
+DEFINES += -DUSBPODS_LHDC_SOURCE=1 -DLHDCV5_MAX_SAMPLE_RATE=96000
 else ifneq ($(LHDC),0)
 $(error LHDC must be 0 or 1)
 endif
@@ -427,11 +427,11 @@ $(OBJS): Makefile ../../../../apps/USBPods/board/wl83/.uac-config
 ../../../../apps/USBPods/board/wl83/.uac-config: force_build_stamp
 	$(QUITE) $(PYTHON) ../../tools/build_config.py $(UAC) $(LHDC)
 
-ifeq ($(LHDC),1)
-$(BUILD_DIR)/btstack-lhdc.a: $(BTSTACK_ORIGINAL) ../../tools/extend_lhdc_btstack.py
+$(BTSTACK): $(BTSTACK_ORIGINAL) ../../tools/extend_lhdc_btstack.py
 	$(info +EXTEND $<)
-	$(QUITE) $(PYTHON) ../../tools/extend_lhdc_btstack.py $< $@ $(AR) $(OPT)
+	$(QUITE) $(PYTHON) ../../tools/extend_lhdc_btstack.py $< $@ $(AR) $(OPT) $(LHDC)
 
+ifeq ($(LHDC),1)
 $(addprefix $(BUILD_DIR)/,$(LHDC_SOURCES:$(ROOT_PREFIX)/%.c=%.c.o)): CFLAGS += -fwrapv
 endif
 

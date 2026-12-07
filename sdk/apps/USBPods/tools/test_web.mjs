@@ -4,9 +4,13 @@ import {command,status,detail,LHDC_RATE_OP,lhdcRates,codecParameters,slots,scan,
 async function fixture(id) {return new Uint8Array(await readFile(new URL(`./fixtures/report-${id}.bin`,import.meta.url)))}
 const s=status(await fixture(3)), d=detail(await fixture(13)), saved=slots(await fixture(5)), found=scan(await fixture(6));
 assert.equal(s.slot,2);assert.equal(s.codec,1);assert.equal(s.uac,1);
+assert.equal(s.usbRate,96000);assert.equal(s.usbBits,24);
 assert.equal(s.peer,"06:05:04:03:02:01");
 assert.equal(d.preference,4);assert.equal(d.supported,0x22);assert.equal(d.actual,1);
 assert.equal(d.rate,48000);assert.equal(d.bitpool,53);assert.equal(d.nchannels,2);
+assert.equal(d.bits,16);
+const s24Detail=await fixture(13);s24Detail[6]=5;s24Detail[7]|=128;
+assert.equal(detail(s24Detail).bits,24);
 assert.equal(d.frameSamples,128);assert.equal(d.bitrate,357000);assert.equal(d.fallback,true);
 assert.equal(lhdcRates[d.lhdcRate],1000);
 assert.equal(lhdcRates[d.lhdcMaxRate],1000);

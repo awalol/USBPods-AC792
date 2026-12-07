@@ -22,6 +22,10 @@ enum usbpods_lhdc_rate {
     USBPODS_LHDC_RATE_900, USBPODS_LHDC_RATE_1000,
 };
 #define USBPODS_CMD_LHDC_RATE 51
+#define USBPODS_PCM_FORMAT(rate, bits) ((rate) | ((u32)(bits) << 20))
+#define USBPODS_PCM_RATE(format) ((format) & 0xfffff)
+#define USBPODS_PCM_BITS(format) ((format) >> 20)
+#define USBPODS_PCM_DEFAULT USBPODS_PCM_FORMAT(48000, 16)
 
 struct usbpods_slot {
     u8 addr[6]; /* Native Jieli address order; do not reverse when dialing. */
@@ -64,6 +68,8 @@ struct usbpods_audio_snapshot {
     u8 active, streaming, fallback, negotiation_preference;
     u16 frame_samples;
     u32 rate, bitrate, generation, packets, busy, overflow;
+    u32 usb_format;
+    u8 bits;
 };
 
 void usbpods_settings_init(void);
@@ -86,9 +92,10 @@ const char *usbpods_codec_unavailable(u8 id);
 void usbpods_codec_get(struct usbpods_audio_snapshot *out);
 int usbpods_codec_negotiated(void *param);
 #if USBPODS_LHDC_SOURCE
+u32 usbpods_lhdc_source_format(const u8 *addr);
 u32 usbpods_lhdc_source_bitrate(const u8 *addr);
 u32 usbpods_lhdc_stream_bitrate(const u8 *addr, unsigned int payload_bytes);
-void usbpods_codec_negotiated_lhdc(u32 bitrate);
+void usbpods_codec_negotiated_lhdc(u32 format, u32 bitrate);
 #endif
 void usbpods_codec_stream(u8 active);
 void usbpods_codec_clear(void);
@@ -115,6 +122,8 @@ void usbpods_bt_status(void);
 
 void usbpods_audio_init(void);
 void usbpods_audio_usb_format(u32 rate, u8 channels, u8 bits, u8 enabled);
+u32 usbpods_audio_preferred_format(void);
+u32 usbpods_codec_requested_format(u8 codec);
 void usbpods_audio_rx(void *priv, void *data, int len);
 void usbpods_audio_volume(u16 left, u16 right);
 void usbpods_audio_software_volume(u8 volume);
@@ -125,6 +134,7 @@ int usbpods_audio_streaming(void);
 void usb_start(u8 usb_id, u32 device_class);
 void usb_pause(u8 usb_id);
 void usbpods_usb_event(void *event);
+void usbpods_usb_format_changed(u8 usb_id, u32 rate, u8 channels, u8 bits, u8 enabled);
 void usbpods_usb_key(u16 key);
 int usbpods_usb_key_submit(u16 key);
 void go_mask_usb_updata(void);

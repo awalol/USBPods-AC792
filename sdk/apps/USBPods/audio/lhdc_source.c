@@ -66,8 +66,11 @@ enum {
     AVDTP_SET_CONFIGURATION = 3,
     AVDTP_MEDIA_CODEC = 7,
     AVDTP_DELAY_REPORTING = 8,
+    LHDC_RATE_96K = 0x04,
     LHDC_RATE_48K = 0x10,
+    LHDC_RATE_44K = 0x20,
     LHDC_PCM_16 = 0x04,
+    LHDC_PCM_24 = 0x02,
     LHDC_MAX_1000 = 0x00,
     LHDC_MAX_400 = 0x10,
     LHDC_MAX_500 = 0x20,
@@ -86,7 +89,8 @@ enum {
 /* Codec service capability, including the AVDTP category/length pair. */
 static const u8 lhdc_cap[] = {
     AVDTP_MEDIA_CODEC, 13, 0, 0xff, 0x3a, 0x05, 0, 0, 0x35, 0x4c,
-    LHDC_RATE_48K, LHDC_PCM_16 | LHDC_MAX_1000 | LHDC_MIN_256, LHDC_V1_FRAME_5MS, 0, 0,
+    LHDC_RATE_44K | LHDC_RATE_48K | LHDC_RATE_96K,
+    LHDC_PCM_16 | LHDC_PCM_24 | LHDC_MAX_1000 | LHDC_MIN_256, LHDC_V1_FRAME_5MS, 0, 0,
 };
 
 static const u16 rate_kbps[] = {0, 256, 400, 500, 900, 1000};
@@ -97,6 +101,29 @@ static const u8 max_rate_id[] = {
     USBPODS_LHDC_RATE_1000, USBPODS_LHDC_RATE_400,
     USBPODS_LHDC_RATE_500, USBPODS_LHDC_RATE_900,
 };
+
+static u32 sample_rate_hz(u8 field)
+{
+    switch (field) {
+    case LHDC_RATE_44K: return 44100;
+    case LHDC_RATE_48K: return 48000;
+    case LHDC_RATE_96K: return 96000;
+    default: return 0;
+    }
+}
+
+static u16 bitrate_kbps(u8 id, u32 rate)
+{
+    if (rate == 44100) {
+        if (id == USBPODS_LHDC_RATE_256) {
+            return 240;
+        }
+        if (id == USBPODS_LHDC_RATE_500) {
+            return 480;
+        }
+    }
+    return rate_kbps[id];
+}
 
 static u8 select_rate(u8 range, u8 flags)
 {
@@ -182,8 +209,8 @@ u8 usbpods_lhdc_setconf(struct _avdtp_local_sep *sep, const u8 *data, u8 len,
         return 0;
     }
     const u8 *codec = find_codec(data, len, 1);
-    if (!codec || codec[10] != LHDC_RATE_48K ||
-        (codec[11] & 0x0f) != LHDC_PCM_16 ||
+    if (!codec || !sample_rate_hz(codec[10]) ||
+        ((codec[11] & 0x0f) != LHDC_PCM_16 && (codec[11] & 0x0f) != LHDC_PCM_24) ||
         codec[12] != LHDC_V1_FRAME_5MS || codec[13] || codec[14]) {
         if (error) {
             error[0] = 0xff;
@@ -207,25 +234,48 @@ void usbpods_lhdc_select(struct avdtp *session, const u8 *caps, int len)
 {
     struct avdtp_core *core = &session->core;
     if ((core->discovery & SDK_ROLE_MASK) ||
-        (core->discovery & SDK_CODEC_PRIORITY_MASK) >= SDK_VENDOR_PRIORITY ||
         len < 0 || len > 126) {
         return;
     }
     const u8 *codec = find_codec(caps, len, 0);
-    if (!codec || !(codec[10] & LHDC_RATE_48K) || !(codec[11] & LHDC_PCM_16) ||
+    if (!codec || !(codec[10] & lhdc_cap[10]) || !(codec[11] & (LHDC_PCM_16 | LHDC_PCM_24)) ||
         (codec[12] & LHDC_V1_FRAME_5MS) != LHDC_V1_FRAME_5MS) {
         return;
     }
     for (unsigned int i = 0; i < ARRAY_SIZE(session->local_seps); i++) {
         struct _avdtp_local_sep *sep = &session->local_seps[i];
         if (sep->callbacks == &usbpods_lhdc_sep && !(sep->config[LHDC_SESSION_FLAGS] & LHDC_REJECTED)) {
+            u32 format = usbpods_codec_requested_format(USBPODS_CODEC_LHDC);
+            u8 caps = codec[10] & lhdc_cap[10];
+            u8 selected_rate = caps & LHDC_RATE_48K ? LHDC_RATE_48K :
+                               caps & LHDC_RATE_44K ? LHDC_RATE_44K : LHDC_RATE_96K;
+            static const u8 rates[] = {LHDC_RATE_44K, LHDC_RATE_48K, LHDC_RATE_96K};
+            for (unsigned int j = 0; j < ARRAY_SIZE(rates); j++) {
+                if ((caps & rates[j]) && sample_rate_hz(rates[j]) == USBPODS_PCM_RATE(format)) {
+                    selected_rate = rates[j];
+                }
+            }
+            u8 preferred_bits = USBPODS_PCM_BITS(format) == 24 ? LHDC_PCM_24 : LHDC_PCM_16;
+            u8 selected_bits = codec[11] & preferred_bits ? preferred_bits :
+                               codec[11] & (LHDC_PCM_16 | LHDC_PCM_24);
+            u16 priority = SDK_VENDOR_PRIORITY;
+            if (sample_rate_hz(selected_rate) == USBPODS_PCM_RATE(format)) {
+                priority += 0x0200;
+            }
+            if (selected_bits == preferred_bits) {
+                priority += 0x0100;
+            }
+            if ((core->discovery & SDK_CODEC_PRIORITY_MASK) >= priority) {
+                return;
+            }
             u8 rate = select_rate(codec[11], sep->config[LHDC_SESSION_FLAGS]);
             memcpy(sep->config, lhdc_cap, sizeof(lhdc_cap));
-            sep->config[11] = LHDC_PCM_16 | rate_max_field[rate] |
+            sep->config[10] = selected_rate;
+            sep->config[11] = selected_bits | rate_max_field[rate] |
                 (rate == USBPODS_LHDC_RATE_256 ? LHDC_MIN_256 : LHDC_MIN_400);
             core->selected = sep;
             core->remote_index = (core->discovery & SDK_CAP_SCAN_INDEX_MASK) >> 4;
-            core->discovery = (core->discovery & ~SDK_CODEC_PRIORITY_MASK) | SDK_VENDOR_PRIORITY;
+            core->discovery = (core->discovery & ~SDK_CODEC_PRIORITY_MASK) | priority;
             return;
         }
     }
@@ -262,7 +312,15 @@ static const struct _avdtp_local_sep *configured_sep(const u8 *addr)
 u32 usbpods_lhdc_source_bitrate(const u8 *addr)
 {
     const struct _avdtp_local_sep *sep = configured_sep(addr);
-    return sep ? rate_kbps[select_rate(sep->config[11], sep->config[LHDC_SESSION_FLAGS])] * 1000u : 0;
+    return sep ? bitrate_kbps(select_rate(sep->config[11], sep->config[LHDC_SESSION_FLAGS]),
+                              sample_rate_hz(sep->config[10])) * 1000u : 0;
+}
+
+u32 usbpods_lhdc_source_format(const u8 *addr)
+{
+    const struct _avdtp_local_sep *sep = configured_sep(addr);
+    return sep ? USBPODS_PCM_FORMAT(sample_rate_hz(sep->config[10]),
+                                  (sep->config[11] & LHDC_PCM_24) ? 24 : 16) : 0;
 }
 
 u32 usbpods_lhdc_stream_bitrate(const u8 *addr, unsigned int payload_bytes)
@@ -274,10 +332,13 @@ u32 usbpods_lhdc_stream_bitrate(const u8 *addr, unsigned int payload_bytes)
     const u8 range = sep->config[11];
     const u8 min = (range & LHDC_MIN_MASK) == LHDC_MIN_400
                    ? USBPODS_LHDC_RATE_400 : USBPODS_LHDC_RATE_256;
+    u32 sample_rate = sample_rate_hz(sep->config[10]);
+    u32 samples = sample_rate == 96000 ? 480 : 240;
     for (u8 rate = select_rate(range, sep->config[LHDC_SESSION_FLAGS]); rate >= min; rate--) {
-        /* 5 ms of stereo data. Allow up to four bytes for frame header/rounding. */
-        if (payload_bytes >= (rate_kbps[rate] * 5u + 7) / 8 + 4) {
-            return rate_kbps[rate] * 1000u;
+        u32 bps = bitrate_kbps(rate, sample_rate) * 1000u;
+        /* 44.1 kHz also uses 240 samples, so its frames last about 5.44 ms. */
+        if (payload_bytes >= (bps * samples + 8 * sample_rate - 1) / (8 * sample_rate) + 4) {
+            return bps;
         }
     }
     return 0;

@@ -87,7 +87,12 @@ int syscfg_write(int id,const void *in,int len){
     assert(len<=sizeof(vm));memcpy(vm,in,len);vm_size=len;return len;
 }
 void usbpods_bt_get(struct usbpods_bt_snapshot *out){*out=peer;}
-void usbpods_audio_get(struct usbpods_audio_snapshot *out){usbpods_codec_get(out);out->packets=12;}
+void usbpods_audio_get(struct usbpods_audio_snapshot *out){
+    usbpods_codec_get(out);
+    out->packets=12;
+    out->usb_format=USBPODS_PCM_FORMAT(96000,24);
+}
+u32 usbpods_codec_requested_format(u8 codec){return USBPODS_PCM_DEFAULT;}
 void usbpods_audio_software_volume(u8 volume){assert(!irq);applied_volume=volume;}
 int usbpods_bt_control(u8 op,u8 value,u8 extra){
     assert(!irq);

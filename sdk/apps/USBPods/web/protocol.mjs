@@ -41,8 +41,10 @@ export function address(d, offset) {
 }
 export function status(data) {
   const d=view(data,40), f=d.getUint8(1), us=d.getUint8(9);
+  const usbFormat=d.getUint32(12,true);
   return {connected:!!(f&1),streaming:!!(f&2),connecting:!!(f&4),scanning:!!(f&32),
     slot:d.getUint8(3),codec:d.getUint8(7),boot:!!(us&1),uac:us&4?1:2,
+    usbRate:usbFormat&0xfffff,usbBits:usbFormat>>>20,
     mode:d.getUint8(10),volume:d.getUint8(11),button:d.getUint8(18),
     disabled:d.getUint8(30),peer:address(d,32)};
 }
@@ -53,6 +55,7 @@ export function detail(data) {
   const lhdcMaxRate=d.getUint8(63);
   return {result:d.getUint8(1),op:d.getUint8(2),preference:d.getUint8(3),supported:d.getUint8(4),
     disabled:d.getUint8(5),actual:d.getUint8(6),flags:d.getUint8(7),rate:d.getUint32(8,true),
+    bits:d.getUint8(6) ? (d.getUint8(7)&128 ? 24 : 16) : 0,
     bitrate:d.getUint32(12,true),generation:d.getUint32(16,true),packets:d.getUint32(20,true),
     busy:d.getUint32(24,true),overflow:d.getUint32(28,true),revision:d.getUint32(32,true),
     saved:d.getUint32(36,true),token:d.getUint16(40,true),queued:d.getUint8(42),fallback:!!d.getUint8(43),

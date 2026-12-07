@@ -7,6 +7,9 @@
 #if TCFG_USB_SLAVE_AUDIO_ENABLE
 #include "usb/device/uac_audio.h"
 #include "uac_stream.h"
+#if USBPODS_WEB_CONFIG
+#include "usbpods.h"
+#endif
 
 #define LOG_TAG_CONST       USB
 #define LOG_TAG             "[UAC]"
@@ -114,6 +117,9 @@ void uac_speaker_stream_open(const usb_dev usb_id, u32 samplerate, u32 ch, u32 b
             uac_speaker[usb_id]->samplerate = samplerate;
             uac_speaker[usb_id]->channel = ch;
             uac_speaker[usb_id]->bitwidth = bitwidth;
+#if USBPODS_WEB_CONFIG
+            usbpods_usb_format_changed(usb_id, samplerate, ch, bitwidth, 1);
+#endif
             /* pc_spk_set_fmt(usb_id, ch, bitwidth, samplerate); */
             struct device_event event = {0};
             event.event = USB_AUDIO_PLAY_RESTART;
@@ -158,6 +164,9 @@ void uac_speaker_stream_open(const usb_dev usb_id, u32 samplerate, u32 ch, u32 b
     uac_speaker[usb_id]->channel = ch;
     uac_speaker[usb_id]->samplerate = samplerate;
     uac_speaker[usb_id]->bitwidth = bitwidth;
+#if USBPODS_WEB_CONFIG
+    usbpods_usb_format_changed(usb_id, samplerate, ch, bitwidth, 1);
+#endif
     //uac_speaker[usb_id]->rx_handler = NULL;
 
 #if TCFG_USB_SLAVE_AUDIO_SPK_ENABLE
@@ -187,6 +196,9 @@ void uac_speaker_stream_close(const usb_dev usb_id, int release)
     }
 
     speaker_stream_is_open[usb_id] = 0;
+#if USBPODS_WEB_CONFIG
+    usbpods_usb_format_changed(usb_id, 0, 0, 0, 0);
+#endif
 
     if (uac_speaker[usb_id]) {
 #if USB_MALLOC_ENABLE

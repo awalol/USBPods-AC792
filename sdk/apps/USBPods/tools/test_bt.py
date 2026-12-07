@@ -167,7 +167,9 @@ static void bt_inquiry_result_handle_register(u8 (*cb)(char *, u8, u8 *, u32, ch
 static void bt_read_remote_name_handle_register(void (*cb)(u8, u8 *, u8 *)) { name_cb = cb; }
 int a2dp_sbc_encoder_init(void *param) { assert(!param); stops++; return 0; }
 void *a2dp_sbc_encoder_get_param(u8 *addr) { return &native_config; }
+static u32 preferred_format = USBPODS_PCM_DEFAULT;
 int usbpods_codec_negotiated(void *param) { return 0; }
+u32 usbpods_audio_preferred_format(void) { return preferred_format; }
 void usbpods_codec_log(const char *name) {}
 void usbpods_codec_get(struct usbpods_audio_snapshot *out) { memset(out, 0, sizeof(*out)); }
 void usbpods_codec_clear(void) {}
@@ -297,15 +299,21 @@ int main(void) {
     emit(BT_EVENT_FROM_CON, BT_STATUS_CONN_A2DP_CH, native_channels);
     profile_poll();
     assert(remembered == 1 && media_starts == 1); /* No duplicate START/save. */
-    disconnect_peer('c');
-    assert(disconnecting && next_action == 'c' && addressed_disconnects == 2);
+    const struct usbpods_audio_snapshot sbc = {.codec = USBPODS_CODEC_SBC, .rate = 48000, .bits = 16};
+    usbpods_codec_requested_format(USBPODS_CODEC_SBC);
+    preferred_format = USBPODS_PCM_FORMAT(48000, 24);
+    assert(!reconnect_for_usb_format(&sbc)); /* Bit depth alone cannot change SBC. */
+    preferred_format = USBPODS_PCM_FORMAT(96000, 24);
+    assert(reconnect_for_usb_format(&sbc));
+    assert(disconnecting && next_action == 'r' && addressed_disconnects == 2);
     emit(BT_EVENT_FROM_CON, BT_STATUS_FIRST_DISCONNECT, 0);
-    assert(linked && next_action == 'c' && dial_requests == 1);
+    assert(linked && next_action == 'r' && dial_requests == 1);
     native_acl = native_avdtp = 0;
     native_channels = 0;
     emit(BT_EVENT_FROM_HCI, HCI_EVENT_DISCONNECTION_COMPLETE, 0);
     assert(!linked && connecting && dial_requests == 2);
     assert(!encrypted && !profile_due && !channel_mask);
+    assert(!memcmp(peer, test_addr, 6) && usb_reconnect_format == USBPODS_PCM_FORMAT(96000, 16));
     /* A manual web scan never silently pages the first result. */
     native_acl = 0;
     retry_enabled = 0;

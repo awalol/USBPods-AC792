@@ -1077,6 +1077,11 @@ static u32 uac_endpoint_recv(struct usb_device_t *usb_device, struct usb_ctrlreq
     u32 ret = USB_EP0_STAGE_SETUP;
     u8 read_ep[8];
 
+#if USBPODS_WEB_CONFIG
+    if (setup->wLength != 3 || usb_read_count0(usb_id) != 3) {
+        return USB_EP0_SET_STALL;
+    }
+#endif
     usb_read_ep0(usb_id, read_ep, setup->wLength);
 
     u32 ep = LOBYTE(setup->wIndex);
@@ -1094,7 +1099,16 @@ static u32 uac_endpoint_recv(struct usb_device_t *usb_device, struct usb_ctrlreq
         if (spk_info[usb_id] == NULL) {
             break;
         }
+#if USBPODS_WEB_CONFIG
+        u32 rate = 0;
+        memcpy(&rate, read_ep, 3);
+        if (rate != SPK_AUDIO_RATE_1 && rate != SPK_AUDIO_RATE_2 && rate != SPK_AUDIO_RATE) {
+            return USB_EP0_SET_STALL;
+        }
+        spk_info[usb_id]->spk_sampling_rate = rate;
+#else
         memcpy(&spk_info[usb_id]->spk_sampling_rate, read_ep, 3);
+#endif
 #if SPK_AUDIO_RATE_NUM > 1
         open_spk(usb_device);
 #endif
@@ -1110,6 +1124,19 @@ static u32 uac_setup_endpoint(struct usb_device_t *usb_device, struct usb_ctrlre
     if (type != USB_TYPE_CLASS) {
         return ret;
     }
+#if USBPODS_WEB_CONFIG
+    const usb_dev usb_id = usb_device2id(usb_device);
+    if (req->wIndex == SPK_ISO_EP_OUT && req->wValue == 0x0100 &&
+        req->wLength == 3 && spk_info[usb_id] != NULL) {
+        if (req->bRequest == UAC_GET_CUR && (req->bRequestType & USB_DIR_IN)) {
+            usb_set_data_payload(usb_device, req, (u8 *)&spk_info[usb_id]->spk_sampling_rate, 3);
+            return 1;
+        }
+    }
+    if (req->wLength != 3 || (req->bRequestType & USB_DIR_IN)) {
+        return 0;
+    }
+#endif
     if (req->bRequest != 0x01) {
         return ret;
     }
@@ -1354,8 +1381,13 @@ static void spk_transfer(struct usb_device_t *usb_device, u32 ep)
         spk_res = 32;
     }
 #endif
+#if USBPODS_WEB_CONFIG
+    /* The advertised endpoint budget also covers the host's rate transition. */
+    spk_frame_len = (spk_get_max_sampling_rate() / 1000) * (spk_res / 8) * SPK_CHANNEL;
+#else
     spk_frame_len = spk_info[usb_id]->spk_sampling_rate * (spk_res / 8) * SPK_CHANNEL / 1000;
     spk_frame_len += ((spk_info[usb_id]->spk_sampling_rate % 1000) ? (spk_res / 8) * SPK_CHANNEL : 0);
+#endif
     rx_len = usb_g_iso_read(usb_id, SPK_ISO_EP_OUT, NULL, spk_frame_len, 0);
 
     uac_speaker_stream_write(usb_id, ep_buffer, rx_len);
@@ -1424,7 +1456,11 @@ static void open_spk(struct usb_device_t *usb_device)
     log_info("%s", __func__);
 
     if (spk_info[usb_id]->spk_sampling_rate == 0) {
+#if USBPODS_WEB_CONFIG
+        spk_info[usb_id]->spk_sampling_rate = SPK_AUDIO_RATE_2;
+#else
         spk_info[usb_id]->spk_sampling_rate = spk_get_max_sampling_rate();
+#endif
     }
     if (spk_info[usb_id]->alternate_setting == 1) {
         spk_res = SPK_AUDIO_RES;
@@ -1462,6 +1498,9 @@ static void open_spk(struct usb_device_t *usb_device)
     spk_info[usb_id]->downstream_halt = 0;
     //usb_g_set_sof_hander(usb_id, SPK_ISO_EP_OUT, spk_feed_data_when_downstream_halt);
 
+#if USBPODS_WEB_CONFIG
+    spk_frame_len = (spk_get_max_sampling_rate() / 1000) * (spk_res / 8) * SPK_CHANNEL;
+#endif
     usb_g_ep_config(usb_id, SPK_ISO_EP_OUT | USB_DIR_OUT, USB_ENDPOINT_XFER_ISOC, 1, ep_buffer, spk_frame_len);
 }
 
@@ -1520,11 +1559,11 @@ static u32 spk_as_itf_hander(struct usb_device_t *usb_device, struct usb_ctrlreq
 #else
             usb_set_setup_phase(usb_device, USB_EP0_STAGE_SETUP);
             if (setup->wValue == 1) { //alt 1
-#if SPK_AUDIO_RATE_NUM == 1
+#if SPK_AUDIO_RATE_NUM == 1 || USBPODS_WEB_CONFIG
                 open_spk(usb_device);
 #endif
             } else if (setup->wValue == 2) { //alt 2
-#if SPK_AUDIO_RATE_NUM == 1
+#if SPK_AUDIO_RATE_NUM == 1 || USBPODS_WEB_CONFIG
                 open_spk(usb_device);
 #endif
             } else if (setup->wValue == 0) { //alt 0
@@ -2333,6 +2372,9 @@ static u32 uac_spk_register(const usb_dev usb_id)
         u32 ep_reserved_len = 0;
 #endif
         spk_info[usb_id]->spk_dma_buffer = usb_alloc_ep_dmabuffer(usb_id, SPK_ISO_EP_OUT, spk_get_max_frame_len() + ep_reserved_len);
+#if USBPODS_WEB_CONFIG
+        spk_info[usb_id]->spk_sampling_rate = SPK_AUDIO_RATE_2;
+#endif
     }
     spk_info[usb_id]->spk_def_vol = vol_convert(get_uac_spk_def_vol());
     spk_info[usb_id]->spk_left_vol = spk_info[usb_id]->spk_def_vol;

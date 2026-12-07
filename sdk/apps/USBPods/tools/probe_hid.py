@@ -106,10 +106,13 @@ def get_report(handle, max_size, report_id):
     return bytes(buffer[1:1 + sizes[report_id]])
 
 def decode(status, detail):
+    usb_format = struct.unpack_from("<I", status, 12)[0]
     return {"connected":bool(status[1] & 1), "streaming":bool(status[1] & 2),
             "connecting":bool(detail[7]&4), "disconnecting":bool(detail[7]&16), "ready":bool(detail[7]&64),
             "scanning":bool(status[1] & 32), "slot":status[3], "uac":1 if status[9]&4 else 2,
+            "usb_sample_rate":usb_format & 0xfffff, "usb_bits":usb_format >> 20,
             "actual_codec":detail[6], "preference":detail[3], "supported_mask":detail[4],
+            "bits":(24 if detail[7]&128 else 16) if detail[6] else 0,
             "sample_rate":struct.unpack_from("<I",detail,8)[0], "bitrate":struct.unpack_from("<I",detail,12)[0],
             "generation":struct.unpack_from("<I",detail,16)[0], "packets":struct.unpack_from("<I",detail,20)[0],
             "busy":struct.unpack_from("<I",detail,24)[0], "overflow":struct.unpack_from("<I",detail,28)[0],

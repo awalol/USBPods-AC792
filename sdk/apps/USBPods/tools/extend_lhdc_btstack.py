@@ -1,4 +1,4 @@
-"""Add USBPods' LHDC V5 Source hooks to the bundled WL83 A2DP objects."""
+"""Add USBPods' Source format selection and optional LHDC V5 to WL83 A2DP."""
 
 import hashlib
 from pathlib import Path
@@ -25,7 +25,32 @@ def edit_function(ir, name, transform):
     return ir[:start.start()] + transform(ir[start.start():end]) + ir[end:]
 
 
-def a2dp(ir):
+def a2dp(ir, lhdc):
+    # This block runs only while selecting a configuration from remote
+    # capabilities. Keep the SDK's wire/configuration and encoder setup in sync.
+    def select_sbc_rate(code):
+        selection = re.search(
+            r"^  %106 = and i16 %105, 16, (!dbg !\d+)\n"
+            r"(?:  %(?:107|108|109|110|111) = [^\n]+\n){5}"
+            r"  %112 = or i16 %110, %108$", code, re.M,
+        )
+        if selection is None:
+            raise ValueError("Missing native SBC Source sampling frequency selection")
+        return replace_once(
+            code, selection[0],
+            "  %106 = zext i16 %105 to i32\n"
+            f"  %107 = call i32 @usbpods_sbc_sample_rate(i32 %106), {selection[1]}\n"
+            "  %108 = and i16 %105, -241\n"
+            "  %109 = and i32 %107, 240\n"
+            "  %110 = trunc i32 %109 to i16\n"
+            "  %111 = lshr i32 %107, 8\n"
+            "  %112 = or i16 %110, %108",
+        )
+
+    ir = edit_function(ir, "a2dp_set_configure_ind_sbc", select_sbc_rate)
+    ir += "\ndeclare i32 @usbpods_sbc_sample_rate(i32)\n"
+    if not lhdc:
+        return ir
     # Retain the native OPEN/START/SUSPEND/CLOSE and delay-report handlers.
     base = re.search(r"^@a2dp_sep_ind_sbc = internal constant .+$", ir, re.M)
     if base is None:
@@ -134,18 +159,19 @@ def source(ir):
 
 
 def main():
-    archive, output, ar, opt = sys.argv[1:]
+    archive, output, ar, opt, lhdc = sys.argv[1:]
     archive = Path(archive).resolve()
     output = Path(output).resolve()
     if hashlib.sha256(archive.read_bytes()).hexdigest() != SDK_HASH:
-        raise SystemExit("WL83 btstack.a has changed. Recheck the LHDC Source hooks before building.")
+        raise SystemExit("WL83 btstack.a has changed. Recheck the USBPods Source hooks before building.")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as directory:
         directory = Path(directory)
         objects = []
-        for member, transform in (
-            ("a2dp.c.o", a2dp), ("avdtp.c.o", avdtp), ("a2dp_source.c.o", source)
-        ):
+        members = [("a2dp.c.o", lambda ir: a2dp(ir, lhdc == "1"))]
+        if lhdc == "1":
+            members.extend((("avdtp.c.o", avdtp), ("a2dp_source.c.o", source)))
+        for member, transform in members:
             obj = directory / member
             obj.write_bytes(subprocess.check_output([ar, "p", archive, member]))
             ir = subprocess.check_output([opt, "-S", obj, "-o", "-"], text=True)

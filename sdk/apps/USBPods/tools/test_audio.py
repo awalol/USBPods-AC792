@@ -17,7 +17,8 @@ if not compiler:
 
 source = (app / "audio/audio.c").read_text()
 source += "\n" + (app / "audio/codec.c").read_text()
-for header in ("app_config.h", "system/includes.h", "system/spinlock.h", "usbpods.h"):
+for header in ("app_config.h", "system/includes.h", "system/spinlock.h", "usbpods.h",
+               "asm/audio_src_base.h", "asm/audio_dma_malloc.h"):
     source = source.replace(f'#include "{header}"', "")
 
 preamble = r"""
@@ -41,9 +42,46 @@ struct sys_event;
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
 """
 
+src_stub = r"""
+#define AUDIO_SAMPLE_FMT_24BIT 1
+#define AUDIO_ONLY_RESAMPLE 1
+#define SET_RESAMPLE_TYPE(fmt, type) (((fmt) << 4) | (type))
+struct resample_frame { u8 nch; int offset, len, size; void *data; };
+struct src_stub { unsigned int input_rate, output_rate, fraction; };
+static unsigned int src_opens;
+static void *media_dma_malloc(size_t size) { return malloc(size); }
+static void media_dma_free(void *p) { free(p); }
+static void *audio_src_base_open(u8 channels, int in_rate, int out_rate, u8 type) {
+    assert(channels == 2 && type == 0x11 && in_rate != out_rate);
+    struct src_stub *src = malloc(sizeof(*src));
+    assert(src);
+    *src = (struct src_stub){in_rate, out_rate, 0};
+    src_opens++;
+    return src;
+}
+static void audio_src_base_close(void *handle) { free(handle); }
+static int audio_src_base_frame_resample(void *handle, struct resample_frame *in,
+                                         struct resample_frame *out) {
+    struct src_stub *src = handle;
+    while (in->offset < in->len) {
+        unsigned int next = src->fraction + src->output_rate;
+        if (out->len + (int)(next / src->input_rate * 8) > out->size) break;
+        src->fraction = next;
+        while (src->fraction >= src->input_rate) {
+            memcpy((u8 *)out->data + out->len, (u8 *)in->data + in->offset, 8);
+            out->len += 8;
+            src->fraction -= src->input_rate;
+        }
+        in->offset += 8;
+    }
+    return in->offset;
+}
+"""
+
 header = re.sub(r'^#include.*$', '', (app / "include/usbpods.h").read_text(), flags=re.M)
 
 tests = r"""
+u32 usbpods_codec_requested_format(u8 codec) { return usbpods_audio_preferred_format(); }
 void usbpods_settings_get(struct usbpods_settings *out) {
     memset(out, 0, sizeof(*out));
     out->usb_volume = 100;
@@ -155,13 +193,11 @@ int main(void) {
     usbpods_audio_pump(NULL);
     assert(last_pcm_sample == 500);
     usbpods_audio_usb_format(48000, 2, 16, 1); /* discard earlier partial frame */
-    expected_timestamp = 0;
     usbpods_audio_software_volume(50);
     usbpods_audio_rx(NULL, input, sizeof(input));
     usbpods_audio_pump(NULL);
     assert(last_pcm_sample == 250); /* host volume and persistent USB gain compose */
     usbpods_audio_usb_format(48000, 2, 16, 1);
-    expected_timestamp = 0;
     usbpods_audio_software_volume(0);
     usbpods_audio_rx(NULL, input, sizeof(input));
     usbpods_audio_pump(NULL);
@@ -173,7 +209,7 @@ int main(void) {
     for (int i = 0; i < 10; i++) usbpods_audio_rx(NULL, input, sizeof(input));
     assert(write_pos - read_pos == USBPODS_PCM_BUFFER_BYTES);
     assert((read_pos & 3) == 0 && overflow_bytes > 0);
-    usbpods_audio_usb_format(96000, 2, 16, 1);
+    usbpods_audio_usb_format(32000, 2, 16, 1);
     usbpods_audio_rx(NULL, input, sizeof(input));
     assert(write_pos == 0 && !usbpods_audio_streaming());
     a2dp_sbc_encoder_init(NULL);
@@ -196,8 +232,32 @@ int main(void) {
     a2dp_sbc_encoder_init(NULL);
     usbpods_audio_rx(NULL, input, sizeof(input));
     assert(write_pos == 0 && read_pos == 0);
-    puts("PASS: 32 SBC format/rate combinations, sample counts, gain/mute, "
-         "MTU/backpressure retention, overflow, invalid USB format and idle PCM discard");
+
+    reset_test(SBC_FREQ_48000, SBC_BLK_16, SBC_SB_8, 0);
+    usbpods_audio_usb_format(44100, 2, 24, 1);
+    assert(usbpods_sbc_sample_rate(0xf0) == ((44100u << 8) | 0x20));
+    assert(usbpods_sbc_sample_rate(0x90) == ((48000u << 8) | 0x10));
+    assert(usbpods_sbc_sample_rate(0xc0) == ((32000u << 8) | 0x40));
+    assert(usbpods_sbc_sample_rate(0x80) == ((16000u << 8) | 0x80));
+    usbpods_audio_usb_format(96000, 2, 24, 1);
+    u8 packed[96 * 6];
+    for (int i = 0; i < sizeof(packed); i += 3) {
+        packed[i] = 0x07; packed[i + 1] = 0x18; packed[i + 2] = 0xfc; /* -1000 in S16 units. */
+    }
+    unsigned int opens = src_opens;
+    for (int i = 0; i < 1000; i++) {
+        usbpods_audio_rx(NULL, packed, sizeof(packed));
+        if (i % 5 == 4) usbpods_audio_pump(NULL);
+    }
+    assert(src_opens == opens + 1 && !overflow_bytes && write_pos == read_pos);
+    assert(last_pcm_sample == -1000 && encoded_samples_total + pcm_samples == 48000);
+    usbpods_audio_usb_format(48000, 2, 24, 1);
+    for (int i = 0; i < 3; i++) usbpods_audio_rx(NULL, packed, sizeof(packed));
+    usbpods_audio_pump(NULL);
+    assert(!resampler && src_opens == opens + 1 && last_pcm_sample == -1000);
+    a2dp_sbc_encoder_init(NULL);
+    puts("PASS: SBC rate selection, sample counts, packed S24 and SRC bypass/switch, "
+         "gain/mute, backpressure, overflow and idle PCM discard");
     free(encoder_storage);
     return 0;
 }
@@ -206,7 +266,7 @@ int main(void) {
 with tempfile.TemporaryDirectory(prefix="usbpods-audio-test-") as directory:
     directory = Path(directory)
     test_c = directory / "test.c"
-    test_c.write_text(preamble + header + source + tests)
+    test_c.write_text(preamble + src_stub + header + source + tests)
     executable = directory / "test.exe"
     subprocess.run([compiler, "-std=c11", "-O2", "-Wall", "-Wextra",
                     "-Wno-unused-parameter", "-I", str(app / "audio"),

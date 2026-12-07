@@ -17,4 +17,5 @@
 - [音频 codec 移植与验证状态](2026-12-06-ac7925be-codec-follow-up.md)：记录 README 后续阶段报告的 LHDC V5 Source 移植、性能测量、当前支持范围及验证边界。
 - [LHDC V5 网页码率设置](2026-12-06-ac7925be-lhdc-web-rate.md)：记录 USBPods 网页 256/400 kbps 目标设置、持久化迁移、AVDTP 选档及本轮验证边界。
 - [LHDC V5 扩展至 1000 kbps](2026-12-07-ac7925be-lhdc-high-rates.md)：记录 500、900 和 1000 kbps 的协议映射、主机解码和 EDGE 2 板端结果。
+- [USB 与蓝牙采样率和位深](2026-12-07-ac7925be-usb-bt-pcm-formats.md)：记录原 48 kHz／16 位限制、USB 和蓝牙格式协商，以及杰理硬件 SRC 板端验证。
 - [应用目录精简与构建验证](2026-12-07-usbpods-app-prune.md)记录移除 SDK 示例应用后的 Windows 构建和主机测试结果。

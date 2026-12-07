@@ -23,6 +23,7 @@ sources = ["audio/lhdc_source.c", "audio/audio.c", "audio/codec.c"]
 combined = "\n".join((app / src).read_text(encoding="utf-8") for src in sources)
 combined = re.sub(r'^#include "(app_config.h|system/includes.h|system/spinlock.h|usbpods.h)"\n',
                   "", combined, flags=re.M)
+combined = re.sub(r'^#include "asm/audio_(src_base|dma_malloc).h"\n', "", combined, flags=re.M)
 header = re.sub(r"^#include.*$", "", (app / "include/usbpods.h").read_text(), flags=re.M)
 preamble = r"""
 #include <assert.h>
@@ -50,9 +51,20 @@ struct sys_event;
 #define USBPODS_PCM_BUFFER_BYTES (16 * 1024)
 #define USBPODS_LHDC_SOURCE 1
 static unsigned long jiffies_usec(void) { return 0; }
+#define AUDIO_SAMPLE_FMT_24BIT 1
+#define AUDIO_ONLY_RESAMPLE 1
+#define SET_RESAMPLE_TYPE(fmt, type) (((fmt) << 4) | (type))
+struct resample_frame { u8 nch; int offset, len, size; void *data; };
+static void *media_dma_malloc(size_t size) { return malloc(size); }
+static void media_dma_free(void *p) { free(p); }
+static void *audio_src_base_open(u8 ch, int in, int out, u8 type) { abort(); }
+static void audio_src_base_close(void *src) { abort(); }
+static int audio_src_base_frame_resample(void *src, struct resample_frame *in,
+                                         struct resample_frame *out) { abort(); }
 """
 
 tests = r"""
+u32 usbpods_codec_requested_format(u8 codec) { return usbpods_audio_preferred_format(); }
 struct _avdtp_sep_ind { int placeholder; };
 const struct _avdtp_sep_ind usbpods_lhdc_sep = {0};
 static struct a2dp_conn conn;
@@ -97,7 +109,7 @@ int bt_source_a2dp_send_media_packet(void *priv, u8 *data, int len,
     assert(frames > 0 && frames <= 2);
     assert(data[0] == frames * 4);
     assert(data[1] == (u8)sent_payloads);
-    assert(ts == sent_frames * 240u);
+    assert(ts == sent_frames * frame_samples);
     if (sent_payloads == 2 && !retries) {
         retries++;
         failed_len = len;
@@ -110,17 +122,18 @@ int bt_source_a2dp_send_media_packet(void *priv, u8 *data, int len,
 #ifdef VERIFY_DECODE
     size_t offset = 2;
     for (int i = 0; i < frames; i++) {
-        s16 output[480];
+        union { s16 s16_samples[960]; s32 s24_samples[960]; } output;
         size_t consumed = 0;
         u32 generated = 0;
         lhdc_dec_frame_info_t info;
         assert(offset < (size_t)len);
         lhdc_dec_ret_t ret = lhdc_dec_decode_frame(decoder, data + offset,
-            len - offset, output, 240, &consumed, &generated, &info);
-        assert(ret == LHDC_DEC_OK && generated == 240 && consumed);
-        assert(info.sample_rate == 48000 && info.channels == 2);
-        for (unsigned int j = 0; j < ARRAY_SIZE(output); j++) {
-            if (abs(output[j]) > 500) audible = 1;
+            len - offset, &output, frame_samples, &consumed, &generated, &info);
+        assert(ret == LHDC_DEC_OK && generated == frame_samples && consumed);
+        assert(info.sample_rate == sample_rate && info.channels == 2);
+        for (unsigned int j = 0; j < frame_samples * 2; j++) {
+            int decoded = sample_bits == 24 ? output.s24_samples[j] >> 8 : output.s16_samples[j];
+            if (abs(decoded) > 500) audible = 1;
         }
         offset += consumed;
     }
@@ -135,9 +148,12 @@ int bt_source_a2dp_send_media_packet(void *priv, u8 *data, int len,
 static unsigned int verify_stream(u32 bitrate)
 {
     sent_frames = sent_payloads = sent_bytes = retries = 0;
+    u32 format = usbpods_lhdc_source_format(NULL);
+    unsigned int rate = USBPODS_PCM_RATE(format), bits = USBPODS_PCM_BITS(format);
+    usbpods_audio_usb_format(rate, 2, bits, 1);
 #ifdef VERIFY_DECODE
-    lhdc_dec_config_t dec_config = {48000, 16, 5, 2, (uint16_t)(sdk_capacity - 2), 0};
-    void *workspace = malloc(lhdc_dec_get_workspace_size(48000, 5));
+    lhdc_dec_config_t dec_config = {rate, bits, 5, 2, (uint16_t)(sdk_capacity - 2), 0};
+    void *workspace = malloc(lhdc_dec_get_workspace_size(rate, 5));
     assert(workspace);
     decoder = lhdc_dec_init(workspace, &dec_config);
     assert(decoder);
@@ -145,13 +161,15 @@ static unsigned int verify_stream(u32 bitrate)
 #endif
     assert(!usbpods_lhdc_stream_start(NULL));
     for (unsigned int f = 0; f < 80; f++) {
-        s16 pcm[480];
-        for (unsigned int i = 0; i < 240; i++) {
-            s16 val = (s16)(12000 * sin(2.0 * 3.141592653589793 * 440 * (f * 240 + i) / 48000));
-            pcm[i * 2] = val;
-            pcm[i * 2 + 1] = val / 2;
+        u8 pcm[2880], *dest = pcm;
+        for (unsigned int i = 0; i < frame_samples; i++) {
+            s32 val = (s32)(12000 * sin(2.0 * 3.141592653589793 * 440 * (f * frame_samples + i) / rate));
+            if (bits == 24) val *= 256;
+            for (int ch = 0; ch < 2; ch++, val /= 2) {
+                for (unsigned int b = 0; b < bits / 8; b++) *dest++ = (u32)val >> (b * 8);
+            }
         }
-        usbpods_audio_rx(NULL, pcm, sizeof(pcm));
+        usbpods_audio_rx(NULL, pcm, dest - pcm);
         usbpods_audio_pump(NULL);
     }
     assert(retries == 1 && sent_frames >= 78 && sent_frames <= 80 && !overflow_bytes);
@@ -159,6 +177,7 @@ static unsigned int verify_stream(u32 bitrate)
     struct usbpods_audio_snapshot live;
     usbpods_audio_get(&live);
     assert(live.codec == USBPODS_CODEC_LHDC && live.bitrate == bitrate && live.streaming);
+    assert(live.rate == rate && live.bits == bits && live.frame_samples == (rate == 96000 ? 480 : 240));
     a2dp_sbc_encoder_init(NULL);
     assert(!usbpods_audio_streaming());
 #ifdef VERIFY_DECODE
@@ -166,8 +185,8 @@ static unsigned int verify_stream(u32 bitrate)
     lhdc_dec_free_window();
     free(workspace);
 #endif
-    printf("%u kbps: %u frames in %u packets (%u encoded bytes)\n",
-           bitrate / 1000, sent_frames, sent_payloads, sent_bytes);
+    printf("%u Hz/%u-bit, %u kbps: %u frames in %u packets (%u encoded bytes)\n",
+           rate, bits, bitrate / 1000, sent_frames, sent_payloads, sent_bytes);
     return sent_bytes;
 }
 
@@ -183,7 +202,7 @@ int main(void)
     u8 cap_len;
     usbpods_lhdc_getcap(0, cap, &cap_len, 0);
     assert(cap_len == 17);
-    assert(cap[13] == 0x84); /* Supported range is independent of selected target. */
+    assert(cap[12] == 0x34 && cap[13] == 0x86);
     cfg.preferred_codec = USBPODS_CODEC_SBC;
     usbpods_lhdc_register(session, &usbpods_lhdc_sep);
     assert(!lhdc->callbacks);
@@ -197,7 +216,7 @@ int main(void)
     cfg.lhdc_rate = USBPODS_LHDC_RATE_400; /* After AVDTP session creation. */
     usbpods_lhdc_select(session, cap, cap_len - 1);
     assert(session->core.selected == sbc);
-    cap[12] = 4;  /* 96 kHz only. */
+    cap[12] = 1;  /* 192 kHz only. */
     usbpods_lhdc_select(session, cap, cap_len);
     assert(session->core.selected == sbc);
     cap[12] = 0x30;  /* 44.1 or 48 kHz. */
@@ -278,6 +297,28 @@ int main(void)
     assert(discoveries == 1 && !session->core.selected);
     usbpods_lhdc_select(session, cap, cap_len);
     assert(!session->core.selected);
+    sdk_capacity = 646;
+    const u32 formats[] = {USBPODS_PCM_FORMAT(44100, 24), USBPODS_PCM_FORMAT(96000, 24)};
+    const u32 extra_bps[] = {240000, 256000};
+    for (unsigned int i = 0; i < ARRAY_SIZE(formats); i++) {
+        memset(session, 0, sizeof(*session));
+        cfg.lhdc_rate = USBPODS_LHDC_RATE_256;
+        usbpods_lhdc_register(session, &usbpods_lhdc_sep);
+        session->core.discovery = 0x0134;
+        usbpods_audio_usb_format(USBPODS_PCM_RATE(formats[i]), 2, USBPODS_PCM_BITS(formats[i]), 1);
+        usbpods_lhdc_getcap(0, cap, &cap_len, 0);
+        cap[12] = 0x10; /* First SEP can only supply 48 kHz, S16. */
+        cap[13] = 0x84;
+        usbpods_lhdc_select(session, cap, cap_len);
+        assert(lhdc->config[10] == 0x10 && (lhdc->config[11] & 0x07) == 0x04);
+        session->core.discovery += 0x10;
+        usbpods_lhdc_getcap(0, cap, &cap_len, 0);
+        usbpods_lhdc_select(session, cap, cap_len);
+        assert(session->core.remote_index == 4);
+        lhdc->seid_flags |= 2;
+        assert(usbpods_lhdc_source_format(NULL) == formats[i]);
+        assert(verify_stream(extra_bps[i]) > 0);
+    }
     puts("PASS: LHDC V5 through 1000 kbps, peer and MTU limits, session snapshot, SBC fallback, backpressure/STOP");
     return 0;
 }
@@ -288,7 +329,7 @@ with tempfile.TemporaryDirectory(prefix="usbpods-lhdc-") as tmp:
     probe = tmp / "probe.c"
     probe.write_text("\n".join((preamble, header, combined, tests)), encoding="utf-8")
     exe = tmp / "probe.exe"
-    flags = ["-std=c11", "-O2", "-fwrapv", "-DLHDCV5_MAX_SAMPLE_RATE=48000",
+    flags = ["-std=c11", "-O2", "-fwrapv", "-DLHDCV5_MAX_SAMPLE_RATE=96000",
              f"-I{app / 'audio'}", f"-I{sdk / 'include_lib/media'}", f"-I{encoder / 'include'}"]
     files = [probe, *sorted((encoder / "src").glob("*.c"))]
     if len(sys.argv) > 1:

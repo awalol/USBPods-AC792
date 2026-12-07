@@ -9,7 +9,7 @@ void usbpods_console_status(void)
 {
     struct usbpods_settings cfg;
     usbpods_settings_get(&cfg);
-    printf("\nUSBPods AC7925BE: UAC%d, 48kHz/S16/stereo, Source supported=0x%02x preference=%s\n",
+    printf("\nUSBPods AC7925BE: UAC%d, Source supported=0x%02x preference=%s\n",
            USB_AUDIO_VERSION == 0x20 ? 2 : 1, usbpods_codec_supported_mask(),
            usbpods_codec_name(cfg.preferred_codec));
     printf("Selected slot: %u; boot connect: %s\n", cfg.slot + 1,

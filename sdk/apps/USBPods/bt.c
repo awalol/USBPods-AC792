@@ -47,6 +47,11 @@ static u32 name_requested_at;
 static int control_result;
 static u32 logged_generation;
 static u8 logged_media_open;
+static u32 sbc_requested_format;
+static u32 usb_reconnect_format;
+#if USBPODS_LHDC_SOURCE
+static u32 lhdc_requested_format;
+#endif
 extern int a2dp_sbc_encoder_init(void *param);
 extern void *a2dp_sbc_encoder_get_param(u8 *addr);
 
@@ -93,6 +98,53 @@ static void cancel_search(void);
 
 static void dial_peer(void);
 static void request_peer_name(void);
+static void disconnect_peer(u8 action);
+
+u32 usbpods_codec_requested_format(u8 codec)
+{
+    u32 format = usbpods_audio_preferred_format();
+#if USBPODS_LHDC_SOURCE
+    if (codec == USBPODS_CODEC_LHDC) {
+        lhdc_requested_format = format;
+        return format;
+    }
+#endif
+    sbc_requested_format = format;
+    return format;
+}
+
+static int reconnect_for_usb_format(const struct usbpods_audio_snapshot *live)
+{
+    if (!playback || !channel_open || disconnecting || !live->codec) {
+        return 0;
+    }
+    u32 desired = usbpods_audio_preferred_format();
+    u32 requested = sbc_requested_format;
+#if USBPODS_LHDC_SOURCE
+    if (live->codec == USBPODS_CODEC_LHDC) {
+        requested = lhdc_requested_format;
+    }
+#endif
+    if (live->codec == USBPODS_CODEC_SBC) {
+        /* SBC always takes S16, even when USB delivers S24. */
+        desired = USBPODS_PCM_FORMAT(USBPODS_PCM_RATE(desired), 16);
+        requested = USBPODS_PCM_FORMAT(USBPODS_PCM_RATE(requested), 16);
+    }
+    if (desired == requested || desired == USBPODS_PCM_FORMAT(live->rate, live->bits)) {
+        usb_reconnect_format = 0;
+        return 0;
+    }
+    if (desired == usb_reconnect_format) {
+        return 0;
+    }
+    printf("USBPods: reconnecting A2DP for USB %uHz/%u-bit\n",
+           USBPODS_PCM_RATE(desired), USBPODS_PCM_BITS(desired));
+    disconnect_peer('r');
+    if (disconnecting) {
+        usb_reconnect_format = desired;
+    }
+    return disconnecting;
+}
 
 static void publish_snapshot(void)
 {
@@ -253,7 +305,7 @@ static void a2dp_connected(void)
 #if USBPODS_LHDC_SOURCE
     u32 lhdc_bitrate = usbpods_lhdc_source_bitrate(peer);
     if (lhdc_bitrate) {
-        usbpods_codec_negotiated_lhdc(lhdc_bitrate);
+        usbpods_codec_negotiated_lhdc(usbpods_lhdc_source_format(peer), lhdc_bitrate);
     } else
 #endif
     {
@@ -266,7 +318,9 @@ static void a2dp_connected(void)
     usbpods_codec_get(&live);
     logged_generation = live.generation;
     logged_media_open = 1;
-    bt_emitter_send_media_toggle(peer, playback);
+    if (!reconnect_for_usb_format(&live)) {
+        bt_emitter_send_media_toggle(peer, playback);
+    }
 }
 
 static void profile_connect(void)
@@ -344,10 +398,21 @@ static void after_disconnect(void)
     a2dp_sbc_encoder_init(NULL);
     usbpods_codec_clear();
     logged_media_open = 0;
-    memset(peer, 0, sizeof(peer));
-    memset(peer_name, 0, sizeof(peer_name));
+    sbc_requested_format = 0;
+#if USBPODS_LHDC_SOURCE
+    lhdc_requested_format = 0;
+#endif
     u8 action = next_action;
     next_action = 0;
+    if (action == 'r') {
+        retry_enabled = 1;
+        retries = 0;
+        dial_peer();
+        return;
+    }
+    usb_reconnect_format = 0;
+    memset(peer, 0, sizeof(peer));
+    memset(peer_name, 0, sizeof(peer_name));
     if (action == 'p') {
         start_pairing();
     } else if (action == 'c') {
@@ -506,7 +571,11 @@ static void playback_dispatch(void *arg)
         connect_slot();
     }
     if (channel_open) {
-        bt_emitter_send_media_toggle(peer, playback);
+        struct usbpods_audio_snapshot live;
+        usbpods_codec_get(&live);
+        if (!reconnect_for_usb_format(&live)) {
+            bt_emitter_send_media_toggle(peer, playback);
+        }
     }
     publish_snapshot();
 }

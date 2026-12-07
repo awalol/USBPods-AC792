@@ -38,7 +38,7 @@ static const u8 sDeviceDescriptor[] = { //<Device Descriptor
     EP0_SETUP_LEN,//EP0_LEN,      // bMaxPacketSize0: 8/64 bytes
     0x54, 0x36, // idVendor: 0x3654 - Zhuhai Jieli Technology
     0x26, 0x79,     // idProduct: new identity for UAC + vendor Feature HID
-    0x00, 0x02,     // bcdDevice: version 2.0
+    0x01, 0x02,     // bcdDevice: version 2.01
     0x01,       // iManufacturer: Index to string descriptor that contains the string <Your Name> in Unicode
     0x02,       // iProduct: Index to string descriptor that contains the string <Your Product Name> in Unicode
     0x03,       // iSerialNumber: none

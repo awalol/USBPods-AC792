@@ -74,6 +74,7 @@ u16 usbpods_control_get(u8 id, u8 *out, u16 capacity)
                   (USB_AUDIO_VERSION == 0x10 ? 4 : 0) | 64;
         data[10] = settings.connmode;
         data[11] = settings.usb_volume;
+        put32(data + 12, audio.usb_format);
         data[18] = settings.btn_mode;
         put16(data + 28, bt.media_open ? audio.bitrate / 1000 : 0);
         data[30] = settings.codec_dis;
@@ -81,7 +82,7 @@ u16 usbpods_control_get(u8 id, u8 *out, u16 capacity)
         break;
     case 4:
         put16(data, 3);
-        memcpy(data + 2, "AC7925BE-4", 10);
+        memcpy(data + 2, "AC7925BE-5", 10);
         break;
     case 5:
         data[0] = settings.slot + 1;
@@ -134,7 +135,7 @@ u16 usbpods_control_get(u8 id, u8 *out, u16 capacity)
         data[7] = (bt.linked ? 1 : 0) | (audio.streaming ? 2 : 0) |
                   (bt.connecting ? 4 : 0) | (bt.searching ? 8 : 0) |
                   (bt.disconnecting ? 16 : 0) | (bt.media_open ? 32 : 0) |
-                  (bt.ready ? 64 : 0);
+                  (bt.ready ? 64 : 0) | (bt.media_open && audio.bits == 24 ? 128 : 0);
         put32(data + 8, audio.rate);
         put32(data + 12, audio.bitrate);
         put32(data + 16, audio.generation);

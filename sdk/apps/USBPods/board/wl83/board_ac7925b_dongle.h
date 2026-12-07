@@ -173,8 +173,8 @@
 #define USB_AUDIO_VERSION                  0x10
 #endif
 #define SPK_AUDIO_RES                      16
-#define SPK_AUDIO_RES_2                    16
-#define SPK_AUDIO_RATE_NUM                 1
+#define SPK_AUDIO_RES_2                    24
+#define SPK_AUDIO_RATE_NUM                 3
 
 #include "usb_std_class_def.h"
 #include "usb_common_def.h"

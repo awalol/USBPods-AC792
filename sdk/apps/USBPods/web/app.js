@@ -100,9 +100,9 @@ async function poll() {
     const peer=saved.find(s=>s.valid&&s.address===d.peer);
     const params=codecParameters(x);
     $("live").textContent=`${!(x.flags&64)?"蓝牙未就绪":d.connected?"耳机已连接":x.timeout?"A2DP 协商超时":d.connecting?"正在连接":d.scanning?"正在扫描":x.flags&1?"等待 A2DP 协商":"耳机未连接"} · ${peer?.name||d.peer}\n`
-      +`实际：${x.actual?codecNames[x.actual]:"尚未协商"} · ${x.rate} Hz · ${x.nchannels} 声道 · ${Math.round(x.bitrate/1000)} kbps\n`
+      +`实际：${x.actual?`${codecNames[x.actual]} · ${x.rate} Hz · ${x.bits} 位 · ${x.nchannels} 声道 · ${Math.round(x.bitrate/1000)} kbps`:"尚未协商"}\n`
       +(params?`${params}\n`:"")
-      +`UAC${d.uac} · channels=0x${x.channels.toString(16)} · ${d.streaming?"播放中":"未播放"} · generation=${x.generation}\n`
+      +`UAC${d.uac}${d.usbRate?` · ${d.usbRate} Hz · ${d.usbBits} 位`:""} · channels=0x${x.channels.toString(16)} · ${d.streaming?"播放中":"未播放"} · generation=${x.generation}\n`
       +`发送包=${x.packets} 阻塞=${x.busy} 溢出字节=${x.overflow} SDK 返回=${x.nativeResult} A2DP 请求次数=${x.attempts}`;
     for(const [id,value]of[["slot",d.slot],["mode",d.mode],["volume",d.volume],["button-mode",d.button]]) {
       if(document.activeElement!==$(id)&&!busy) $(id).value=value;
@@ -128,7 +128,7 @@ async function poll() {
         const supported=!!(x.supported&(1<<id));
         const option=new Option(codecNames[id],id);option.disabled=!supported;$("codec").add(option);
         const row=document.createElement("tr");
-        const detail=supported?(id===5?"48 kHz · 16 bit":"按最终协商参数编码"):reasons[id];
+        const detail=supported?"按最终协商参数编码":reasons[id];
         for(const value of[codecNames[id],supported?"支持":"不可用",detail]){
           const cell=document.createElement("td");cell.textContent=value;row.append(cell);
         }

@@ -56,7 +56,7 @@ Linux 构建入口和验证状态见[板级配置与构建记录](../../../refer
 ## 当前音频路径
 
 ```text
-USB Speaker，48 kHz / 16-bit / stereo
+USB Speaker，44.1 / 48 / 96 kHz，16 / 24 位，立体声
   → USB IRQ 复制到 16 KB PCM 环形缓冲
   → btstack 任务按 5 ms 节奏处理
   → 按协商参数重采样 / 单声道混合 / SBC 或 LHDC V5 编码
