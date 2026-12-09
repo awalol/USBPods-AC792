@@ -32,3 +32,6 @@
 - [LHDC 溢出第二轮编码与发送调度优化](2026-12-07-ac7925be-lhdc-event-pump.md)记录旧固件持续溢出的 HID 观测、事件驱动 A2DP pump 和批量音量处理，以及尚待刷入验证的 AC7925BE-6 候选固件。
 - [AC7925BE-6 的 LHDC 板端溢出复测](2026-12-07-ac7925be-lhdc-v6-board.md)记录刷写、96 kHz／24 位／1 Mbps 播放验证，以及缓冲容量与延迟的区别。
 - [耳机连接后 LED 常亮](2026-12-07-ac7925be-connected-led.md)记录旧固件慢闪的原因、状态规则调整和主机验证。
+- [macOS USB Audio 爆音的首次调查（历史记录）](2026-12-09-ac7925be-macos-uac-rx-pops.md)：记录此前的 SDK 接收路径假设和未完成的板端验证；该修复未保留。
+- [macOS USB Audio 丢包补偿与板端复测](2026-12-09-ac7925be-macos-uac-packet-loss-follow-up.md)：记录 USB OUT 现场观测、单包接收与短丢包补偿，以及本轮刷写和播放验证范围。
+- [macOS USB Audio 回环录制与错误后坏包隔离](2026-12-09-ac7925be-macos-uac-rx-byte-slip.md)：记录一字节错位的原始 PCM 证据、修复前后的对照和板端验证。

@@ -15,4 +15,9 @@ enum uac_event {
     USB_AUDIO_SET_MIC_VOL,
 };
 
+#if USBPODS_WEB_CONFIG
+void uac_speaker_stream_reset_rx(usb_dev usb_id);
+void uac_speaker_stream_receive(usb_dev usb_id, const u8 *dma_buffer, u32 packet_limit);
+#endif
+
 #endif

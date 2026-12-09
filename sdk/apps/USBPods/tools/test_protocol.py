@@ -108,6 +108,9 @@ int syscfg_write(int id,const void *in,int len){
     assert(len<=sizeof(vm));memcpy(vm,in,len);vm_size=len;return len;
 }
 void usbpods_bt_get(struct usbpods_bt_snapshot *out){*out=peer;}
+void uac_speaker_stream_get_rx_diagnostics(struct usbpods_uac_rx_diagnostics *out){
+    *out=(struct usbpods_uac_rx_diagnostics){.magic=0x58524155};
+}
 void usbpods_audio_get(struct usbpods_audio_snapshot *out){
     usbpods_codec_get(out);
     out->packets=12;
@@ -285,6 +288,10 @@ int main(int argc,char **argv){
     usbpods_settings_init();get_ack(buf);assert(buf[62]==USBPODS_LHDC_RATE_1000);
 
     /* Exercise actual HID/EP0 setup handlers, not just report builders. */
+    unsigned char diag[122];
+    memset(diag, 0xa5, sizeof(diag));
+    assert(usbpods_control_get(9, diag, sizeof(diag)) == 121);
+    assert(!memcmp(diag, "UARX", 4) && diag[120] == 0 && diag[121] == 0xa5);
     struct usb_device_t device={0};
     struct usb_ctrlrequest req={0xa1,1,0x303,2,41};
     assert(usbpods_hid_setup(&device,&req)==1&&tx_size==41&&device.setup[0]==3&&device.setup[8]==1);

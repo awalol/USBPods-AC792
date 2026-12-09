@@ -149,6 +149,12 @@ u16 usbpods_control_get(u8 id, u8 *out, u16 capacity)
             memcpy(entry + 6, settings.slots[i].name, 23);
         }
         break;
+    case 9: {
+        struct usbpods_uac_rx_diagnostics diag;
+        uac_speaker_stream_get_rx_diagnostics(&diag);
+        memcpy(data, &diag, sizeof(diag));
+        break;
+    }
     case 12:
         data[0] = 1; /* frozen CAPS header: ver, ncap, platform, reserved */
         data[1] = 3;

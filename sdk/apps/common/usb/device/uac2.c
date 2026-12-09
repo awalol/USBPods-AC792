@@ -1541,7 +1541,6 @@ static void spk_transfer(struct usb_device_t *usb_device, u32 ep)
     u8 *ep_buffer;
     u32 spk_res;
     u32 spk_frame_len;
-    u32 rx_len;
 
     if (spk_info[usb_id] == NULL) {
         return;
@@ -1556,13 +1555,14 @@ static void spk_transfer(struct usb_device_t *usb_device, u32 ep)
 #endif
 #if USBPODS_WEB_CONFIG
     spk_frame_len = (spk_get_max_sampling_rate() / 1000) * (spk_res / 8) * SPK_CHANNEL;
+    uac_speaker_stream_receive(usb_id, ep_buffer, spk_frame_len);
 #else
     spk_frame_len = spk_info[usb_id]->spk_sampling_rate * (spk_res / 8) * SPK_CHANNEL / 1000;
     spk_frame_len += ((spk_info[usb_id]->spk_sampling_rate % 1000) ? (spk_res / 8) * SPK_CHANNEL : 0);
-#endif
-    rx_len = usb_g_iso_read(usb_id, SPK_ISO_EP_OUT, NULL, spk_frame_len, 0);
+    u32 rx_len = usb_g_iso_read(usb_id, SPK_ISO_EP_OUT, NULL, spk_frame_len, 0);
 
     uac_speaker_stream_write(usb_id, ep_buffer, rx_len);
+#endif
     spk_info[usb_id]->downstream_halt = 0;
 }
 
@@ -2079,6 +2079,9 @@ static void spk_reset(struct usb_device_t *usb_device, u32 ift_num)
     const usb_dev usb_id = usb_device2id(usb_device);
 
     log_info("%s", __func__);
+#if USBPODS_WEB_CONFIG
+    uac_speaker_stream_reset_rx(usb_id);
+#endif
 
     if (spk_info[usb_id]) {
         u8 *ep_buffer = spk_info[usb_id]->spk_dma_buffer;
@@ -2331,6 +2334,9 @@ static void audio_reset(struct usb_device_t *usb_device, u32 ift_num)
     const usb_dev usb_id = usb_device2id(usb_device);
 
     log_info("%s", __func__);
+#if USBPODS_WEB_CONFIG
+    uac_speaker_stream_reset_rx(usb_id);
+#endif
 
 #if USB_ROOT2
     usb_disable_ep(usb_id, SPK_ISO_EP_OUT);

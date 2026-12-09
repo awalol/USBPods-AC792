@@ -72,6 +72,36 @@ struct usbpods_audio_snapshot {
     u8 bits;
 };
 
+/* Debug-only wire report, all words are little endian on WL83. */
+struct usbpods_uac_rx_diagnostics {
+    u32 magic;
+    u32 resets;
+    u32 packets;
+    u32 empty_packets;
+    u32 overrun_packets;
+    u32 data_errors;
+    u32 incomplete_packets;
+    u32 oversized_packets;
+    u32 malformed_packets;
+    u32 read_mismatches;
+    u32 gaps_2ms;
+    u32 gaps_3ms_plus;
+    u32 max_gap_us;
+    u32 max_sof_delta;
+    u32 inferred_lost_packets;
+    u32 reconstructed_frames;
+    u32 last_error_csr;
+    u32 last_bad_count;
+    u32 min_packet_len;
+    u32 max_packet_len;
+    u32 usb_frames;
+    u32 sample_steps;
+    u32 max_packet_step;
+    u32 quarantined_packets;
+};
+
+void uac_speaker_stream_get_rx_diagnostics(struct usbpods_uac_rx_diagnostics *out);
+
 void usbpods_settings_init(void);
 void usbpods_settings_get(struct usbpods_settings *out);
 void usbpods_settings_select(u8 slot);
