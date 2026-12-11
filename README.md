@@ -3,7 +3,7 @@
 USBPods 在杰理 AC7925BE 上的原生固件。它把设备变成 USB 蓝牙音频发射器，将电脑通过 USB 播放的声音发送到蓝牙耳机或音箱。
 
 - USB 音频输入支持 44.1、48、96 kHz 和 16、24 位双声道 PCM，构建时可选择 UAC1 或 UAC2。
-- 蓝牙输出使用 A2DP Source，支持 SBC 和可选的 LHDC V5。
+- 蓝牙输出使用 A2DP Source，支持 SBC、LDAC 和可选的 LHDC V5。
 - 可保存两个蓝牙设备槽，通过机身按键切换，也可以在网页上配对、连接和调整编码偏好。
 - 耳机的播放、切歌和音量指令可通过 USB HID 转发给电脑。
 
@@ -37,22 +37,25 @@ Windows 构建使用杰理 pi32v2 工具链（默认路径 `C:\JL\pi32\bin`）�
 
 ## 构建与烧录
 
-在仓库根目录执行以下命令。默认目标为 `ac792n_USBPods`，默认选项为 `UAC=1 LHDC=1`。
+在仓库根目录执行以下命令。默认目标为 `ac792n_USBPods`，默认选项为 `UAC=1 LHDC=1 LDAC=1`。
 
 ```powershell
-# UAC1，启用 SBC 和 LHDC V5
+# UAC1，启用 SBC、LDAC 和 LHDC V5
 & .\sdk\tools\utils\make.exe -C sdk -j4
 
-# UAC2，启用 SBC 和 LHDC V5
+# UAC2，启用 SBC、LDAC 和 LHDC V5
 & .\sdk\tools\utils\make.exe -C sdk UAC=2 -j4
 
 # UAC1，仅启用 SBC
-& .\sdk\tools\utils\make.exe -C sdk UAC=1 LHDC=0 -j4
+& .\sdk\tools\utils\make.exe -C sdk UAC=1 LHDC=0 LDAC=0 -j4
+
+# UAC2，启用 LDAC 软件编码，关闭可选 FFT 后端
+& .\sdk\tools\utils\make.exe -C sdk UAC=2 LHDC=0 LDAC=1 LDAC_HW_FFT=0 -j4
 ```
 
 固件 `sdk.elf` 和链接映射 `sdk.map` 均输出到 `sdk/cpu/wl83/tools/`。各构建模式共用这两个输出路径。
 
-将开发板置于杰理 USB 下载模式，使用 `flash_ac792n_USBPods` 构建并烧录。按需要指定 `UAC` 和 `LHDC` 选项。
+将开发板置于杰理 USB 下载模式，使用 `flash_ac792n_USBPods` 构建并烧录。按需要指定 `UAC`、`LHDC` 和 `LDAC` 选项。
 
 ```powershell
 & .\sdk\tools\utils\make.exe -C sdk flash_ac792n_USBPods UAC=1 LHDC=1

@@ -8,6 +8,11 @@
 
 ## USBPods AC7925BE
 
+- [LDAC Source 软件编码与 WL83 FFT 模式](2026-12-11-ac7925be-ldac-source.md)：记录 AOSP 编码迁入、杰理解码库参考、可切换优化后端、静音浮点异常修复、构建与板端验证。
+- [LDAC 码率参数与 LHDC 手动 FFT 模式](2026-12-11-ac7925be-codec-mode-controls.md)：上述 LDAC 报告的跟进，记录码率参数界面、LHDC 软件／硬件选择、v5 模式位兼容及控制读回验证。
+- [编码模式与码率设置合并显示](2026-12-11-ac7925be-codec-settings-display.md)：编码模式控制报告的界面跟进，记录按实际编码或离线偏好显示设置分组，以及主机渲染与命令分发验证。
+- [LDAC 与 LHDC 默认值及首选编码设置](2026-12-11-ac7925be-codec-defaults.md)：记录 LDAC 硬件 FFT、LHDC 400 kbps 默认设置，保存偏好优先显示及主机端迁移验证。
+
 - [网页不能从本地文件打开设备](2026-12-06-usbpods-web-open-device.md)：记录双击 `index.html` 后 JavaScript 模块被浏览器 CORS 策略拦截的原因、页面提示修复和本地 HTTP 验证。
 - [A2DP Source 连接故障修复](2026-12-06-ac7925be-a2dp-source-fix.md)：记录最初的 SBC Source 建链问题、SDK 接口审计及 EDGE 2 上板证据。
 - [codec、网页配置与持久化报告](2026-12-06-ac7925be-codecs-web-config.md)：记录当时的 codec 能力审计、网页协议、首次 VM 地址覆盖和 Windows HID 验证。该报告是 LHDC Source 移植前的历史状态。

@@ -30,7 +30,7 @@ Windows 使用 `C:/JL/pi32/bin` 的杰理工具链和 SDK 自带 Make，另需 P
 在仓库根目录运行：
 
 ```powershell
-# 默认 SDK 目标为 ac792n_USBPods；默认 UAC1，启用 LHDC V5 和 SBC。
+# 默认 SDK 目标为 ac792n_USBPods；默认 UAC1，启用 LDAC、LHDC V5 和 SBC。
 & .\sdk\tools\utils\make.exe -C sdk -j4
 
 # UAC2：切换时自动重编译相关对象，无需先 clean。
@@ -40,7 +40,10 @@ Windows 使用 `C:/JL/pi32/bin` 的杰理工具链和 SDK 自带 Make，另需 P
 & .\sdk\tools\utils\make.exe -C sdk UAC=1 -j4
 
 # 仅构建 SBC，用于排查兼容性。
-& .\sdk\tools\utils\make.exe -C sdk UAC=1 LHDC=0 -j4
+& .\sdk\tools\utils\make.exe -C sdk UAC=1 LHDC=0 LDAC=0 -j4
+
+# 仅启用 LDAC 和 SBC，禁用可选的 WL83 FFT 后端。
+& .\sdk\tools\utils\make.exe -C sdk UAC=1 LHDC=0 LDAC=1 LDAC_HW_FFT=0 -j4
 ```
 
 输出为 `sdk/cpu/wl83/tools/sdk.elf`，链接映射为同目录的 `sdk.map`。
@@ -59,7 +62,7 @@ Linux 构建入口和验证状态见[板级配置与构建记录](../../../refer
 USB Speaker，44.1 / 48 / 96 kHz，16 / 24 位，立体声
   → USB IRQ 复制到 16 KB PCM 环形缓冲
   → btstack 任务按 5 ms 节奏处理
-  → 按协商参数重采样 / 单声道混合 / SBC 或 LHDC V5 编码
+  → 按协商参数重采样 / 单声道混合 / SBC、LDAC 或 LHDC V5 编码
   → SDK A2DP Source 包装 RTP 和发送
   → 蓝牙耳机
 ```
@@ -68,7 +71,8 @@ USB Speaker，44.1 / 48 / 96 kHz，16 / 24 位，立体声
 采样率不同时使用杰理硬件 SRC。SBC 输入为 16 位 PCM，LHDC V5 可协商 16 或 24 位。
 切换格式可能触发耳机重连。主机的左右音量和静音通过 PCM 增益实现。
 
-USB 回调不编码、不写 Flash；蓝牙 API 和编码操作在 `btstack` 任务中执行。
+USB 回调不编码、不写 Flash；蓝牙 API 和发送在 `btstack` 任务中执行。
+SBC 编码在 `btstack`，LDAC 和 LHDC 分别使用独立编码任务。
 应用设置使用 SDK `syscfg` 的用户 VM ID 1，带 magic、版本和 CRC，
 由任务定时保存；Bluetooth link key 仍由原生协议栈管理。
 设置格式独立于 Pico Flash 布局。VM 地址问题和修复验证见[VM 布局报告](../../../references/2026-12-06-ac7925be-vm-layout-follow-up.md)。
@@ -127,7 +131,16 @@ pnpm --dir sdk/apps/USBPods/web dev
 也可执行 `pnpm --dir sdk/apps/USBPods/web build` 生成静态产物到 `sdk/apps/USBPods/web/dist`。
 
 打开 `http://localhost:8765`，Chrome/Edge 选择 WebHID，授权 `USBPods AC7925BE`。
-可以扫描/选择配对、管理两个槽、连接/断开、设置 codec 偏好和 LHDC V5 目标码率（256、400、500、900、1000 kbps）、保存、进入杰理下载模式。更改目标码率时，当前 LHDC V5 连接会自动断开并重连同一副耳机；未连接或使用 SBC 时只保存设置。页面分别显示目标和实际码率。
+可以扫描/选择配对、管理两个槽、连接/断开、设置 codec 偏好和 LHDC V5 目标码率（256、400、500、900、1000 kbps，默认 400 kbps）、保存、进入杰理下载模式。更改目标码率时，当前 LHDC V5 连接会自动断开并重连同一副耳机；未连接或使用 SBC 时只保存设置。页面分别显示目标和实际码率。
+LDAC 支持 HQ、SQ、MQ 三个码率档位及软件／WL83 FFT 模式；支持硬件 FFT 的固件默认使用硬件 FFT 优化和 HQ。
+更改 LDAC 模式或码率时，当前 LDAC 连接自动断开并重连。优化自检失败时使用软件，
+网页同时显示保存的模式和实际后端。使用 `LDAC=0` 关闭 LDAC，或用
+`LDAC_HW_FFT=0` 仅保留软件后端。移植和验证记录见 [LDAC 报告](../../../references/2026-12-11-ac7925be-ldac-source.md)。
+LHDC V5 也可在网页选择软件编码或硬件 FFT 优化，默认保留硬件 FFT；
+切换时自动重连，校验失败回退软件。使用 `LHDC_HW_FFT=0` 构建软件后端专用固件。
+LDAC 码率选项按当前采样率显示具体 kbps，并附 44.1 kHz 与 48／96 kHz 的参数对照。
+选择指定的首选编码后立即显示该编码的模式和码率设置，无需连接耳机；首选为自动时跟随实际编码，尚未协商则显示受支持编码的设置。已有保存配置保持用户选择，初始化、恢复默认或旧配置新增对应选项时使用上述默认值。
+这轮界面、模式控制和验证见 [codec 模式控制报告](../../../references/2026-12-11-ac7925be-codec-mode-controls.md)。
 连接新版固件后，可在「设置 → 杰理核心温度 → 校准温度」输入两个已知的芯片温度，并在各温度稳定时采集对应的 VTEMP。保存后可在「概览」查看摄氏度估算值，校准数据保存在当前浏览器。
 网页协议、设备身份和兼容性排查记录见
 [codec、网页配置与持久化报告](../../../references/2026-12-06-ac7925be-codecs-web-config.md)。
@@ -139,13 +152,17 @@ pnpm --dir sdk/apps/USBPods/web dev
 ```powershell
 python .\sdk\apps\USBPods\tools\test_audio.py
 python .\sdk\apps\USBPods\tools\test_lhdc.py
+python .\sdk\apps\USBPods\tools\test_ldac_encoder.py
+python .\sdk\apps\USBPods\tools\test_ldac_source.py
+python .\sdk\apps\USBPods\tools\test_ldac_settings.py
+python .\sdk\apps\USBPods\tools\test_ldac_audio.py --mock-wl83-fft
 python .\sdk\apps\USBPods\tools\test_status_led.py
 python .\sdk\apps\USBPods\tools\test_protocol.py
 python .\sdk\apps\USBPods\tools\test_usb_descriptors.py
 python .\sdk\apps\USBPods\tools\test_sdk_abi.py
 python .\sdk\apps\USBPods\tools\test_vm_layout.py
 node .\sdk\apps\USBPods\tools\test_web.mjs
-python .\sdk\apps\USBPods\tools\test_bt.py
+python .\sdk\apps\USBPods\tools\test_bt.py --ldac
 ```
 
 构建、主机测试和板端验证结果见 `references/` 中的专项报告。
