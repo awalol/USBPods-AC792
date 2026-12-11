@@ -24,3 +24,10 @@
 - Treat dated reports as historical records. When later work changes a conclusion, write a follow-up report and link both reports from the index.
 - A README may link to a reference report, but should not copy its investigation narrative or conclusions.
 - Preserve existing SDK and third-party documentation when changing project documentation. Do not rewrite unrelated README files.
+
+## Commit conventions
+
+- Keep feature core implementation, tooling, and tests in separate commits; do not mix these change types in one commit.
+- Commit the feature core implementation first. Commit related tooling changes afterward in their own commit, then commit tests in a separate commit.
+- If a change includes only one of these categories, commit only that category. Keep documentation or other unrelated changes separate as well.
+- Use a clear commit subject with a conventional type and concise scope, for example `feat(usbpods): add ...`, `chore(tools): update ...`, or `test(usbpods): cover ...`.
