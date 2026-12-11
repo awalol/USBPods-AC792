@@ -85,9 +85,11 @@ Windows 构建使用杰理 pi32v2 工具链（默认路径 `C:\JL\pi32\bin`）�
 
 - 感谢 `wasdwasd0105` 和贡献者开发原版 USBPods。Pico 2 W 版本的 USB 转蓝牙音频设计和双设备槽交互是本移植的起点。[USBPods-Pico2W](https://github.com/wasdwasd0105/USBPods-Pico2W)
 - 感谢 `WillyBilly06` 和贡献者将 AOSP 的 LHDC V5 编码器移植到 C99，为本固件的 LHDC V5 蓝牙音频发送提供编码实现。[LHDC V5 Encoder — portable C port](https://github.com/WillyBilly06/LHDC-V5-Encoder)
+- 感谢 Sony 和 AOSP 提供 [LDAC 编码实现](sdk/apps/USBPods/third_party/ldac/README.md)。
 
 ## 许可
 
 - [杰理 SDK 许可证](Jieli-SDK-LICENSE)
 - [USBPods 上游 COPYING](sdk/apps/USBPods/COPYING)
 - [LHDC V5 编码器来源与授权说明](sdk/apps/USBPods/third_party/lhdcv5/README.md)
+- [LDAC 编码器来源与修改说明](sdk/apps/USBPods/third_party/ldac/README.md) · [Apache-2.0 许可证](sdk/apps/USBPods/third_party/ldac/LICENSE) · [上游 NOTICE](sdk/apps/USBPods/third_party/ldac/NOTICE)

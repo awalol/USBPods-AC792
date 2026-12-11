@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+/* USBPods modifications: optional WL83 MDCT hook and software validation
+ * entry points. The original Sony software transform is retained below. */
 #include "ldac.h"
 
 #if USBPODS_LDAC_HW_FFT

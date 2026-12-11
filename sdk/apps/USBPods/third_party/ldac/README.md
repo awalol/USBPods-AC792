@@ -2,9 +2,15 @@
 
 This directory vendors the encoder from AOSP `platform/external/libldac`,
 revision `eeee1a3f5f8df1282e3a6d297085885fd886737b`, retrieved on 2026-12-11.
-Source: <https://android.googlesource.com/platform/external/libldac/>.
-The original Apache 2.0 `LICENSE`, `NOTICE`, and file copyright notices are
-preserved.
+Source: [AOSP platform/external/libldac at the pinned revision](https://android.googlesource.com/platform/external/libldac/+/eeee1a3f5f8df1282e3a6d297085885fd886737b/).
+Thanks to Sony Corporation and AOSP for the LDAC implementation. The original
+[Apache 2.0 LICENSE](LICENSE), [NOTICE](NOTICE), and file copyright notices
+are preserved.
+
+USBPods adds the AC7925BE platform adapter, A2DP Source integration and
+optional WL83 FFT acceleration. The Jieli decoder archive is a reference
+for the hardware FFT interface; the LDAC encoding algorithm comes from
+Sony's implementation above.
 
 Compile `src/ldaclib.c` and `src/ldacBT.c` only. The remaining source files are
 included by those two translation units. Add `inc/` to the include path and

@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+/* USBPods modifications: use an ordered safe divisor for the spectral
+ * centroid on pi32v2; expose a host-test entry point for that calculation. */
 #include "ldac.h"
 
 

@@ -169,3 +169,4 @@ python .\sdk\apps\USBPods\tools\test_bt.py --ldac
 
 上游授权文本保存在 `upstream/`，`COPYING` 为上游 GPLv3 文本的副本。
 杰理 SDK 和原板级文件保留各自的版权与授权信息。
+感谢 Sony 和 AOSP 提供 [LDAC 编码实现](third_party/ldac/README.md)。
