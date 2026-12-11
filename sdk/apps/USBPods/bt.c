@@ -38,6 +38,15 @@ static u32 ticks;
 static u8 pump_queued;
 static spinlock_t pump_lock;
 static spinlock_t snapshot_lock;
+/* The public HCI-disconnect preparer waits for L2CAP to drain. Run it on
+ * app_core so btstack can process the very responses it is waiting for. */
+static spinlock_t disconnect_lock;
+static struct {
+    u8 addr[6];
+    u8 cancel_page;
+    u8 state; /* 0 idle, 1 queued/running, 2 completed */
+    int result;
+} disconnect_job;
 static struct usbpods_bt_snapshot snapshot;
 static struct usbpods_scan_entry scan_results[USBPODS_SCAN_COUNT];
 static u8 scan_count;
@@ -152,6 +161,9 @@ static int reconnect_for_usb_format(const struct usbpods_audio_snapshot *live)
     }
     printf("USBPods: reconnecting A2DP for USB %uHz/%u-bit\n",
            USBPODS_PCM_RATE(desired), USBPODS_PCM_BITS(desired));
+    /* Match codec-setting reconnects: stop the old encoder before HCI
+     * teardown, while waiting for the new USB format to be negotiated. */
+    a2dp_sbc_encoder_init(NULL);
     disconnect_peer('r');
     if (disconnecting) {
         usb_reconnect_format = desired;
@@ -484,8 +496,55 @@ static void after_disconnect(void)
     }
 }
 
+static void disconnect_result_poll(void)
+{
+    spin_lock(&disconnect_lock);
+    u8 done = disconnect_job.state == 2;
+    int result = disconnect_job.result;
+    u8 addr[6];
+    memcpy(addr, disconnect_job.addr, sizeof(addr));
+    if (done) {
+        disconnect_job.state = 0;
+    }
+    spin_unlock(&disconnect_lock);
+    if (done && result && disconnecting && !memcmp(addr, peer, sizeof(addr))) {
+        control_result = result;
+        disconnecting = 0;
+        next_action = 0;
+        printf("USBPods: disconnect command failed: %d\n", result);
+    }
+}
+
+static void disconnect_worker(void *unused)
+{
+    u8 addr[6];
+    spin_lock(&disconnect_lock);
+    memcpy(addr, disconnect_job.addr, sizeof(addr));
+    u8 cancel_page = disconnect_job.cancel_page;
+    spin_unlock(&disconnect_lock);
+    int result = bt_cmd_prepare_for_addr(addr, cancel_page ? USER_CTRL_CONNECTION_CANCEL
+                                                         : USER_CTRL_DISCONNECTION_HCI,
+                                        0, NULL);
+    spin_lock(&disconnect_lock);
+    disconnect_job.result = result;
+    disconnect_job.state = 2;
+    spin_unlock(&disconnect_lock);
+}
+
 static void disconnect_peer(u8 action)
 {
+    if (disconnecting) {
+        next_action = action;
+        return;
+    }
+    disconnect_result_poll();
+    spin_lock(&disconnect_lock);
+    u8 pending = disconnect_job.state != 0;
+    spin_unlock(&disconnect_lock);
+    if (pending) {
+        control_result = USBPODS_BUSY;
+        return;
+    }
     retry_enabled = 0;
     retry_at = 0;
     next_action = action;
@@ -496,14 +555,22 @@ static void disconnect_peer(u8 action)
     if (linked || connecting) {
         disconnecting = 1;
         page_started = ticks;
-        /* A connected Source is excluded from the SDK's receiver-default
-         * selection. Address both commands to the peer explicitly. */
-        bt_cmd_prepare_for_addr(peer, USER_CTRL_CONNECTION_CANCEL, 0, NULL);
-        control_result = bt_cmd_prepare_for_addr(peer, USER_CTRL_DISCONNECTION_HCI, 0, NULL);
+        /* Cancel an outstanding page or disconnect an established ACL, once.
+         * The address is copied because the asynchronous job outlives this call. */
+        spin_lock(&disconnect_lock);
+        memcpy(disconnect_job.addr, peer, sizeof(peer));
+        disconnect_job.cancel_page = !linked;
+        disconnect_job.state = 1;
+        spin_unlock(&disconnect_lock);
+        int msg[] = {(int)disconnect_worker, 1, 0};
+        control_result = os_taskq_post_type("app_core", Q_CALLBACK, ARRAY_SIZE(msg), msg);
         if (control_result) {
+            spin_lock(&disconnect_lock);
+            disconnect_job.state = 0;
+            spin_unlock(&disconnect_lock);
             disconnecting = 0;
             next_action = 0;
-            printf("USBPods: disconnect command failed: %d\n", control_result);
+            printf("USBPods: disconnect command queue failed: %d\n", control_result);
         }
     } else if (was_searching) {
         /* Inquiry cancellation is asynchronous. Starting another inquiry
@@ -992,6 +1059,7 @@ void usbpods_bt_event(struct sys_event *event)
 static void tick_dispatch(void *unused)
 {
     ticks++;
+    disconnect_result_poll();
     usbpods_control_tick();
     if (connecting && ticks - page_started > 240 && !disconnecting) {
         disconnect_peer(0);
@@ -1035,7 +1103,10 @@ static void bt_tick(void *unused)
 
 static void pump_dispatch(void *unused)
 {
-    usbpods_audio_pump(NULL);
+    /* Media-ready callbacks may already be queued when teardown starts. */
+    if (!disconnecting) {
+        usbpods_audio_pump(NULL);
+    }
     /* Keep one coalesced callback across the active pump. The periodic timer
      * is a backstop if a media-ready notification arrived while it ran. */
     spin_lock(&pump_lock);

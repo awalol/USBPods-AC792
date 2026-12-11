@@ -2546,7 +2546,14 @@ static u32 uac_spk_register(const usb_dev usb_id)
         if (spk_info[usb_id] == NULL) {
             return -1;
         }
+#if USBPODS_WEB_CONFIG
+        /* HUSB EP3 ISO OUT writes two packet slots. At 96k/S24 this is
+         * 1152 bytes; reserving one 576-byte packet overwrites SRAM. */
+        u32 ep_reserved_len = spk_get_max_frame_len();
 #if USB_EP_PROTECT
+        ep_reserved_len = MAX(2 * spk_get_max_frame_len(), 1024) - spk_get_max_frame_len();
+#endif
+#elif USB_EP_PROTECT
         u32 ep_reserved_len = 1024 - spk_get_max_frame_len();
 #else
         u32 ep_reserved_len = 0;

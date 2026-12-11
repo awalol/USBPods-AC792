@@ -108,9 +108,23 @@ static u8 (*inquiry_cb)(char *, u8, u8 *, u32, char);
 static void (*name_cb)(u8, u8 *, u8 *);
 static int name_requests;
 static int pump_posts, fail_pump_post;
+static int disconnect_posts, defer_disconnect, in_disconnect_worker, fail_disconnect_post;
+static int native_disconnect_result;
 static const u8 test_addr[6] = {1, 2, 3, 4, 5, 6};
 static int os_taskq_post_type(const char *task, int type, int argc, int *argv) {
-    assert(!strcmp(task, "btstack") && type == Q_CALLBACK && argc == 3);
+    assert(type == Q_CALLBACK && argc == 3);
+    if (!strcmp(task, "app_core")) {
+        assert(argv[0] == (int)(uintptr_t)disconnect_worker && argv[1] == 1 && !argv[2]);
+        disconnect_posts++;
+        if (fail_disconnect_post) return -1;
+        if (!defer_disconnect) {
+            in_disconnect_worker = 1;
+            disconnect_worker(NULL);
+            in_disconnect_worker = 0;
+        }
+        return 0;
+    }
+    assert(!strcmp(task, "btstack"));
     if (argv[0] == (int)(uintptr_t)pump_dispatch) {
         pump_posts++;
         if (fail_pump_post) return -1;
@@ -133,10 +147,13 @@ static u32 bt_emitter_cmd_prepare(int cmd, u16 size, u8 *data) {
     return 0;
 }
 static u32 bt_cmd_prepare_for_addr(u8 *addr, int cmd, u16 len, u8 *data) {
+    assert(in_disconnect_worker); /* Blocking preparers cannot run on btstack. */
     assert(!memcmp(addr, test_addr, 6) && len == 0 && !data);
     assert(cmd == USER_CTRL_CONNECTION_CANCEL || cmd == USER_CTRL_DISCONNECTION_HCI);
+    assert(cmd == (disconnect_job.cancel_page ? USER_CTRL_CONNECTION_CANCEL
+                                             : USER_CTRL_DISCONNECTION_HCI));
     addressed_disconnects++;
-    return 0;
+    return native_disconnect_result;
 }
 static u32 bt_cmd_prepare(int cmd, u16 size, u8 *data) {
     assert(cmd != USER_CTRL_START_CONNEC_VIA_ADDR); /* Ordinary paging is the regression. */
@@ -339,9 +356,9 @@ static void test_lhdc_reconnect(void) {
     assert(usbpods_bt_control(USBPODS_CMD_LHDC_RATE, USBPODS_LHDC_RATE_400, 0) == USBPODS_OK);
     assert(!disconnecting && addressed_disconnects == disconnects);
     emit(BT_EVENT_FROM_CON, BT_STATUS_CONN_A2DP_CH, A2DP_SOURCE_MEDIA_CHANNELS);
-    assert(disconnecting && addressed_disconnects == disconnects + 2 && media_starts == starts);
+    assert(disconnecting && addressed_disconnects == disconnects + 1 && media_starts == starts);
     assert(usbpods_bt_control(USBPODS_CMD_LHDC_RATE, USBPODS_LHDC_RATE_500, 0) == USBPODS_OK);
-    assert(addressed_disconnects == disconnects + 2 && cfg.lhdc_rate == USBPODS_LHDC_RATE_500);
+    assert(addressed_disconnects == disconnects + 1 && cfg.lhdc_rate == USBPODS_LHDC_RATE_500);
     playback_dispatch((void *)(uintptr_t)1);
     emit(BT_EVENT_FROM_CON, BT_STATUS_FIRST_DISCONNECT, 0);
     assert(dial_requests == dials && media_starts == starts); /* Wait for HCI, no stale START. */
@@ -356,12 +373,12 @@ static void test_lhdc_reconnect(void) {
     assert(!disconnecting && media_starts == ++starts); /* No loop at actual 400 kbps. */
     assert(usbpods_bt_control(USBPODS_CMD_LHDC_RATE, USBPODS_LHDC_RATE_500, 0) == USBPODS_OK);
     assert(usbpods_bt_control(USBPODS_CMD_LHDC_RATE, 6, 0) == USBPODS_INVALID);
-    assert(addressed_disconnects == disconnects + 2);
+    assert(addressed_disconnects == disconnects + 1);
     playback_dispatch(NULL); /* Changing target also reconnects an idle LHDC link. */
     assert(usbpods_bt_control(USBPODS_CMD_LHDC_RATE, USBPODS_LHDC_RATE_900, 0) == USBPODS_OK);
     struct usbpods_bt_snapshot view;
     usbpods_bt_get(&view);
-    assert(view.disconnecting && addressed_disconnects == disconnects + 4);
+    assert(view.disconnecting && addressed_disconnects == disconnects + 2);
     assert(usbpods_bt_control(2, 0, 0) == USBPODS_OK); /* Explicit disconnect cancels auto-page. */
     native_acl = 0;
     emit(BT_EVENT_FROM_HCI, HCI_EVENT_DISCONNECTION_COMPLETE, 0);
@@ -380,10 +397,10 @@ static void test_lhdc_reconnect(void) {
     assert(usbpods_bt_control(USBPODS_CMD_LHDC_MODE,1,0)==USBPODS_OK);
     assert(addressed_disconnects==before_disconnects);
     assert(usbpods_bt_control(USBPODS_CMD_LHDC_MODE,0,0)==USBPODS_OK);
-    assert(disconnecting&&addressed_disconnects==before_disconnects+2);
+    assert(disconnecting&&addressed_disconnects==before_disconnects+1);
     assert(USBPODS_LDAC_MODE(cfg)==1&&USBPODS_LHDC_MODE(cfg)==0);
     assert(usbpods_bt_control(USBPODS_CMD_LHDC_MODE,1,0)==USBPODS_OK);
-    assert(addressed_disconnects==before_disconnects+2);
+    assert(addressed_disconnects==before_disconnects+1);
     native_acl=0;emit(BT_EVENT_FROM_HCI,HCI_EVENT_DISCONNECTION_COMPLETE,0);
     assert(connecting&&dial_requests==before_dials+1&&!memcmp(peer,test_addr,6));
     assert(USBPODS_LHDC_MODE(cfg)==1);
@@ -432,9 +449,9 @@ static void test_ldac_reconnect(void) {
     assert(usbpods_bt_control(USBPODS_CMD_LDAC_MODE,1,0) == USBPODS_OK);
     assert(!disconnecting && addressed_disconnects == disconnects);
     assert(usbpods_bt_control(USBPODS_CMD_LDAC_QUALITY,2,0) == USBPODS_OK);
-    assert(disconnecting && next_action == 'r' && addressed_disconnects == disconnects + 2);
+    assert(disconnecting && next_action == 'r' && addressed_disconnects == disconnects + 1);
     assert(usbpods_bt_control(USBPODS_CMD_LDAC_MODE,0,0) == USBPODS_OK);
-    assert(addressed_disconnects == disconnects + 2 && USBPODS_LDAC_MODE(cfg) == 0);
+    assert(addressed_disconnects == disconnects + 1 && USBPODS_LDAC_MODE(cfg) == 0);
     emit(BT_EVENT_FROM_CON,BT_STATUS_FIRST_DISCONNECT,0);
     assert(linked && next_action == 'r' && dial_requests == dials);
     cfg.slot ^= 1;
@@ -455,7 +472,7 @@ static void test_ldac_reconnect(void) {
     };
     preferred_format = USBPODS_PCM_FORMAT(44100,16);
     assert(reconnect_for_usb_format(&live));
-    assert(disconnecting && addressed_disconnects == disconnects + 4);
+    assert(disconnecting && addressed_disconnects == disconnects + 2);
     assert(usbpods_bt_control(2,0,0) == USBPODS_OK);
     native_acl = native_avdtp = 0; native_channels = 0;
     emit(BT_EVENT_FROM_HCI,HCI_EVENT_DISCONNECTION_COMPLETE,0);
@@ -466,6 +483,42 @@ static void test_ldac_reconnect(void) {
          "peer retention, USB depth changes and manual disconnect cancellation");
 }
 #endif
+static void test_disconnect_dispatch(void) {
+    disconnect_result_poll();
+    assert(!disconnect_job.state);
+    memcpy(peer, test_addr, 6);
+    linked = 1; connecting = disconnecting = 0;
+    int before = addressed_disconnects;
+    fail_disconnect_post = 1;
+    disconnect_peer('r');
+    assert(!disconnecting && !disconnect_job.state && !next_action && control_result == -1);
+    assert(addressed_disconnects == before);
+    fail_disconnect_post = 0;
+    defer_disconnect = 1;
+    linked = 0; connecting = 1;
+    disconnect_peer(0);
+    assert(disconnecting && disconnect_job.state == 1 && disconnect_job.cancel_page);
+    assert(addressed_disconnects == before);
+    /* The worker uses the copied address even if the live peer changes. */
+    memset(peer, 0, 6);
+    in_disconnect_worker = 1;
+    disconnect_worker(NULL);
+    in_disconnect_worker = 0;
+    assert(addressed_disconnects == before + 1);
+    disconnecting = 0; connecting = 0;
+    disconnect_result_poll();
+    assert(!disconnect_job.state);
+    memcpy(peer, test_addr, 6); linked = 1;
+    defer_disconnect = 0;
+    native_disconnect_result = 27;
+    disconnect_peer('r');
+    assert(disconnecting && disconnect_job.state == 2);
+    disconnect_result_poll();
+    assert(!disconnecting && !next_action && control_result == 27);
+    native_disconnect_result = 0;
+    puts("PASS: asynchronous disconnect, page/ACL command selection, copied peer, "
+         "queue rejection and native preparation failure");
+}
 int main(void) {
     test_pump_dispatch();
     cfg.boot_connect = 1;
@@ -576,8 +629,28 @@ int main(void) {
     preferred_format = USBPODS_PCM_FORMAT(48000, 24);
     assert(!reconnect_for_usb_format(&sbc)); /* Bit depth alone cannot change SBC. */
     preferred_format = USBPODS_PCM_FORMAT(96000, 24);
+    int previous_stops = stops;
+    defer_disconnect = 1;
     assert(reconnect_for_usb_format(&sbc));
-    assert(disconnecting && next_action == 'r' && addressed_disconnects == 2);
+    assert(disconnecting && next_action == 'r' && !addressed_disconnects);
+    assert(disconnect_job.state == 1 && !disconnect_job.cancel_page);
+    assert(stops == previous_stops + 1);
+    int previous_pumps = pump_calls;
+    pump_tick(NULL);
+    assert(pump_queued);
+    pump_dispatch(NULL);
+    assert(pump_calls == previous_pumps && !pump_queued);
+    /* Duplicate notifications during teardown neither stop nor disconnect again. */
+    assert(!reconnect_for_usb_format(&sbc));
+    assert(stops == previous_stops + 1 && !addressed_disconnects);
+    /* btstack returns before the native preparer runs on app_core. */
+    in_disconnect_worker = 1;
+    disconnect_worker(NULL);
+    in_disconnect_worker = 0;
+    defer_disconnect = 0;
+    assert(addressed_disconnects == 1 && disconnect_job.state == 2);
+    disconnect_result_poll();
+    assert(disconnecting && !disconnect_job.state);
     emit(BT_EVENT_FROM_CON, BT_STATUS_FIRST_DISCONNECT, 0);
     assert(linked && next_action == 'r' && dial_requests == 1);
     native_acl = native_avdtp = 0;
@@ -619,6 +692,7 @@ int main(void) {
 #if USBPODS_LDAC_SOURCE
     test_ldac_reconnect();
 #endif
+    test_disconnect_dispatch();
     puts("PASS: emitter page after inquiry, addressed AVDTP on encrypted ACL, "
          "Source role, pending-channel guard, bounded and manual retry, "
          "Source media readiness, save/START deduplication and addressed disconnect");

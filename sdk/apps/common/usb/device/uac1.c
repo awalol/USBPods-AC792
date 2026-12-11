@@ -2372,7 +2372,13 @@ static u32 uac_spk_register(const usb_dev usb_id)
         if (spk_info[usb_id] == NULL) {
             return -1;
         }
+#if USBPODS_WEB_CONFIG
+        /* USBPods uses the same HUSB EP3 two-slot ISO OUT DMA as UAC2. */
+        u32 ep_reserved_len = spk_get_max_frame_len();
 #if USB_EP_PROTECT
+        ep_reserved_len = MAX(2 * spk_get_max_frame_len(), 1024) - spk_get_max_frame_len();
+#endif
+#elif USB_EP_PROTECT
         u32 ep_reserved_len = 1024 - spk_get_max_frame_len();
 #else
         u32 ep_reserved_len = 0;
