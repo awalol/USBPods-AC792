@@ -10,11 +10,14 @@ static u32 generation;
 
 u8 usbpods_codec_supported_mask(void)
 {
+    u8 mask = BIT(USBPODS_CODEC_SBC);
 #if USBPODS_LHDC_SOURCE
-    return BIT(USBPODS_CODEC_SBC) | BIT(USBPODS_CODEC_LHDC);
-#else
-    return BIT(USBPODS_CODEC_SBC);
+    mask |= BIT(USBPODS_CODEC_LHDC);
 #endif
+#if USBPODS_LDAC_SOURCE
+    mask |= BIT(USBPODS_CODEC_LDAC);
+#endif
+    return mask;
 }
 
 const char *usbpods_codec_name(u8 id)
@@ -28,13 +31,19 @@ const char *usbpods_codec_unavailable(u8 id)
     switch (id) {
     case USBPODS_CODEC_AAC: return "SDK Source SEP/config API and AAC LATM sender missing";
     case USBPODS_CODEC_ELD: return "pi32v2 FDK AAC-ELD encoder and Source API missing";
-    case USBPODS_CODEC_LDAC: return "pi32v2 LDAC encoder and vendor Source API missing";
+    case USBPODS_CODEC_LDAC:
+#if USBPODS_LDAC_SOURCE
+        return "LDAC disabled or no compatible headset endpoint";
+#else
+        return "LDAC Source is disabled in this build";
+#endif
     case USBPODS_CODEC_LHDC:
 #if USBPODS_LHDC_SOURCE
         return "LHDC V5 disabled or no compatible headset endpoint";
 #else
         return "LHDC V5 Source is disabled in this build";
 #endif
+
     default: return "";
     }
 }
@@ -67,6 +76,18 @@ static void store_negotiation(struct usbpods_audio_snapshot next)
     negotiated = next;
     spin_unlock(&codec_lock);
 }
+
+#if USBPODS_LDAC_SOURCE
+void usbpods_codec_negotiated_ldac(u32 format, u32 bitrate)
+{
+    u32 rate = USBPODS_PCM_RATE(format);
+    struct usbpods_audio_snapshot next = {
+        .codec = USBPODS_CODEC_LDAC, .channels = 2, .frame_samples = rate == 96000 ? 256 : 128,
+        .rate = rate, .bits = USBPODS_PCM_BITS(format), .bitrate = bitrate,
+    };
+    store_negotiation(next);
+}
+#endif
 
 #if USBPODS_LHDC_SOURCE
 void usbpods_codec_negotiated_lhdc(u32 format, u32 bitrate)

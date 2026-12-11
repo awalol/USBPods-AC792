@@ -11,7 +11,7 @@
 
 #define KISS_PI 3.14159265358979323846264338327950288
 
-#ifdef USBPODS_LHDC_HW_FFT
+#if USBPODS_LHDC_HW_FFT
 /* WL83 SDK media/hw_fft.h. The driver handles SRAM staging and serialization. */
 extern void hw_fft_run(unsigned int config, const int *in, int *out);
 
@@ -164,7 +164,7 @@ void lv5e_fft_reset(lv5e_fft_state_t *st, int32_t nfft, int32_t inverse) {
   int32_t i;
   st->nfft = nfft;
   st->inverse = inverse;
-#ifdef USBPODS_LHDC_HW_FFT
+#if USBPODS_LHDC_HW_FFT
   st->hw_reciprocal_q31 = 0;
 #endif
   for (i = 0; i < nfft; i++) {
@@ -519,7 +519,7 @@ static void kf_work_480(lv5e_complex_t *f_out, const lv5e_complex_t *f,
 }
 
 void lv5e_fft(lv5e_fft_state_t *cfg, lv5e_complex_t *f_in, lv5e_complex_t *f_out) {
-#ifdef USBPODS_LHDC_HW_FFT
+#if USBPODS_LHDC_HW_FFT
   if (cfg->hw_reciprocal_q31) {
     hw_fft_transform(cfg, f_in, f_out);
     return;

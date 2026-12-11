@@ -1,4 +1,4 @@
-"""Add USBPods' Source format selection and optional LHDC V5 to WL83 A2DP."""
+"""Add USBPods' Source format selection and optional LHDC V5/LDAC to WL83 A2DP."""
 
 import hashlib
 from pathlib import Path
@@ -25,7 +25,11 @@ def edit_function(ir, name, transform):
     return ir[:start.start()] + transform(ir[start.start():end]) + ir[end:]
 
 
-def a2dp(ir, lhdc):
+def vendor_codecs(lhdc, ldac):
+    return [("lhdc", 12)] * bool(lhdc) + [("ldac", 11)] * bool(ldac)
+
+
+def a2dp(ir, lhdc, ldac=False):
     # This block runs only while selecting a configuration from remote
     # capabilities. Keep the SDK's wire/configuration and encoder setup in sync.
     def select_sbc_rate(code):
@@ -49,117 +53,157 @@ def a2dp(ir, lhdc):
 
     ir = edit_function(ir, "a2dp_set_configure_ind_sbc", select_sbc_rate)
     ir += "\ndeclare i32 @usbpods_sbc_sample_rate(i32)\n"
-    if not lhdc:
+    codecs = vendor_codecs(lhdc, ldac)
+    if not codecs:
         return ir
     # Retain the native OPEN/START/SUSPEND/CLOSE and delay-report handlers.
     base = re.search(r"^@a2dp_sep_ind_sbc = internal constant .+$", ir, re.M)
     if base is None:
         raise ValueError("Missing native Source SEP handlers")
-    sep = base[0].split(", align ")[0].replace(
-        "@a2dp_sep_ind_sbc = internal", "@usbpods_lhdc_sep ="
-    ).replace("@a2dp_getcap_ind_sbc", "@usbpods_lhdc_getcap").replace(
-        "@a2dp_set_configure_ind_sbc", "@usbpods_lhdc_setconf"
-    )
-    ir = replace_once(ir, base[0], f"{base[0]}\n{sep}, align 4")
+    seps = []
+    for name, _ in codecs:
+        sep = base[0].split(", align ")[0].replace(
+            "@a2dp_sep_ind_sbc = internal", f"@usbpods_{name}_sep ="
+        ).replace("@a2dp_getcap_ind_sbc", f"@usbpods_{name}_getcap").replace(
+            "@a2dp_set_configure_ind_sbc", f"@usbpods_{name}_setconf"
+        )
+        seps.append(f"{sep}, align 4")
+    ir = replace_once(ir, base[0], base[0] + "\n" + "\n".join(seps))
     ir = edit_function(ir, "__create_a2dp_conn", lambda code: replace_once(
         code,
         "  %60 = load i8, i8* %10, align 2",
-        "  call void @usbpods_lhdc_register(%struct.avdtp* %18, %struct._avdtp_sep_ind* @usbpods_lhdc_sep)\n"
-        "  %60 = load i8, i8* %10, align 2",
+        "".join(f"  call void @usbpods_{name}_register(%struct.avdtp* %18, "
+                f"%struct._avdtp_sep_ind* @usbpods_{name}_sep)\n" for name, _ in codecs)
+        + "  %60 = load i8, i8* %10, align 2",
     ))
     ir = edit_function(ir, "a2dp_channel_open_success", lambda code: replace_once(
         code,
         "  store i16 %0, i16* %96, align 4",
-        "  %lhdc.session = getelementptr inbounds %struct.a2dp_conn, %struct.a2dp_conn* %26, i32 0, i32 2\n"
-        "  %lhdc.kind = getelementptr inbounds %struct.a2dp_conn, %struct.a2dp_conn* %26, i32 0, i32 3, i32 0, i32 3\n"
-        "  call void @usbpods_lhdc_media_open(%struct.avdtp* %lhdc.session, i8* %lhdc.kind)\n"
-        "  store i16 %0, i16* %96, align 4",
+        "  %vendor.session = getelementptr inbounds %struct.a2dp_conn, %struct.a2dp_conn* %26, i32 0, i32 2\n"
+        "  %vendor.kind = getelementptr inbounds %struct.a2dp_conn, %struct.a2dp_conn* %26, i32 0, i32 3, i32 0, i32 3\n"
+        + "".join(f"  call void @usbpods_{name}_media_open(%struct.avdtp* %vendor.session, "
+                  "i8* %vendor.kind)\n" for name, _ in codecs)
+        + "  store i16 %0, i16* %96, align 4",
     ))
-    return ir + """
-declare zeroext i8 @usbpods_lhdc_getcap(i8 zeroext, i8*, i8*, i8 zeroext)
-declare zeroext i8 @usbpods_lhdc_setconf(%struct._avdtp_local_sep*, i8*, i8 zeroext, i8*, i8*)
-declare void @usbpods_lhdc_register(%struct.avdtp*, %struct._avdtp_sep_ind*)
-declare void @usbpods_lhdc_media_open(%struct.avdtp*, i8*)
-"""
+    return ir + "".join(f"""
+declare zeroext i8 @usbpods_{name}_getcap(i8 zeroext, i8*, i8*, i8 zeroext)
+declare zeroext i8 @usbpods_{name}_setconf(%struct._avdtp_local_sep*, i8*, i8 zeroext, i8*, i8*)
+declare void @usbpods_{name}_register(%struct.avdtp*, %struct._avdtp_sep_ind*)
+declare void @usbpods_{name}_media_open(%struct.avdtp*, i8*)
+""" for name, _ in codecs)
 
 
-def avdtp(ir):
+def avdtp(ir, lhdc=True, ldac=False):
+    codecs = vendor_codecs(lhdc, ldac)
+    if not codecs:
+        return ir
     # Let the native scanner collect an SBC fallback and finish scanning.
     # Run our selector before it reads the final SEP and remote index.
     ir = edit_function(ir, "avdtp_get_capabilities_response", lambda code: replace_once(
         code,
         "  %155 = load %struct._avdtp_local_sep*, %struct._avdtp_local_sep** %8, align 4",
-        "  call void @usbpods_lhdc_select(%struct.avdtp* %0, i8* %1, i32 %2)\n"
-        "  %155 = load %struct._avdtp_local_sep*, %struct._avdtp_local_sep** %8, align 4",
+        "".join(f"  call void @usbpods_{name}_select(%struct.avdtp* %0, i8* %1, i32 %2)\n"
+                for name, _ in codecs)
+        + "  %155 = load %struct._avdtp_local_sep*, %struct._avdtp_local_sep** %8, align 4",
     ))
+    exclusion = "".join(
+        f"  %vendor.not.{name} = icmp ne i8 %vendor.type, {number}\n"
+        for name, number in codecs
+    )
+    other = "%vendor.not." + codecs[0][0]
+    if len(codecs) == 2:
+        exclusion += "  %vendor.other = and i1 %vendor.not.lhdc, %vendor.not.ldac\n"
+        other = "%vendor.other"
     ir = edit_function(ir, "avdtp_get_capabilities_response", lambda code: replace_once(
         code,
         "  %203 = icmp eq i16 %202, 2",
-        "  %lhdc.codec = getelementptr inbounds %struct._avdtp_local_sep, %struct._avdtp_local_sep* %155, i32 0, i32 4\n"
-        "  %lhdc.type = load i8, i8* %lhdc.codec, align 1\n"
-        "  %lhdc.other = icmp ne i8 %lhdc.type, 12\n"
-        "  %lhdc.scms = icmp eq i16 %202, 2\n"
-        "  %203 = and i1 %lhdc.other, %lhdc.scms",
+        "  %vendor.codec = getelementptr inbounds %struct._avdtp_local_sep, %struct._avdtp_local_sep* %155, i32 0, i32 4\n"
+        "  %vendor.type = load i8, i8* %vendor.codec, align 1\n"
+        + exclusion
+        + "  %vendor.scms = icmp eq i16 %202, 2\n"
+        + f"  %203 = and i1 {other}, %vendor.scms",
     ))
     ir = edit_function(ir, "avdtp_get_capabilities_response", lambda code: replace_once(
         code,
         "  %219 = icmp eq i8 %218, 0",
-        "  %lhdc.no_delay = icmp eq i8 %218, 0\n"
-        "  %lhdc.vendor = xor i1 %lhdc.other, true\n"
-        "  %219 = or i1 %lhdc.no_delay, %lhdc.vendor",
+        "  %vendor.no_delay = icmp eq i8 %218, 0\n"
+        + f"  %vendor.active = xor i1 {other}, true\n"
+        + "  %219 = or i1 %vendor.no_delay, %vendor.active",
     ))
     ir = edit_function(ir, "avdtp_getconf_cmd", lambda code: replace_once(
         code,
         "  %25 = load i8, i8* %5, align 1",
-        "  call void @usbpods_lhdc_getconf(%struct._avdtp_local_sep* %15, i8* %8, i8* %5)\n"
-        "  %25 = load i8, i8* %5, align 1",
+        "".join(f"  call void @usbpods_{name}_getconf(%struct._avdtp_local_sep* %15, i8* %8, i8* %5)\n"
+                for name, _ in codecs)
+        + "  %25 = load i8, i8* %5, align 1",
     ))
     ir = edit_function(ir, "avdtp_packet_handler", lambda code: replace_once(
         code,
         "  %307 = icmp eq i8 %306, 9",
-        "  call void @usbpods_lhdc_retry_sbc(%struct.avdtp* %0, i8 zeroext %306)\n"
-        "  %307 = icmp eq i8 %306, 9",
+        "".join(f"  call void @usbpods_{name}_retry_sbc(%struct.avdtp* %0, i8 zeroext %306)\n"
+                for name, _ in codecs)
+        + "  %307 = icmp eq i8 %306, 9",
     ))
-    return ir + """
-declare void @usbpods_lhdc_select(%struct.avdtp*, i8*, i32)
-declare void @usbpods_lhdc_getconf(%struct._avdtp_local_sep*, i8*, i8*)
-declare void @usbpods_lhdc_retry_sbc(%struct.avdtp*, i8 zeroext)
-"""
+    return ir + "".join(f"""
+declare void @usbpods_{name}_select(%struct.avdtp*, i8*, i32)
+declare void @usbpods_{name}_getconf(%struct._avdtp_local_sep*, i8*, i8*)
+declare void @usbpods_{name}_retry_sbc(%struct.avdtp*, i8 zeroext)
+""" for name, _ in codecs)
 
 
-def source(ir):
+def source(ir, lhdc=True, ldac=False):
     # Reuse the SDK's streaming and backpressure logic. The application
-    # supplies the LHDC media header, so the SDK prepends only RTP.
+    # supplies the vendor media header, so the SDK prepends only RTP.
+    codecs = vendor_codecs(lhdc, ldac)
+    if not codecs:
+        return ir
     base = re.search(r"^@a2dp_source_sbc_codec = constant .+$", ir, re.M)
     if base is None:
         raise ValueError("Missing native Source codec callbacks")
-    vendor = base[0].replace("@a2dp_source_sbc_codec", "@usbpods_lhdc_source_codec", 1)
-    vendor = vendor.replace("{ i32 0,", "{ i32 12,", 1)
-    vendor = vendor.replace("@__source_codec_init", "@usbpods_lhdc_stream_start", 1)
-    vendor = vendor.split(", !dbg")[0]
-    ir = replace_once(ir, base[0], f"{base[0]}\n{vendor}")
+    definitions = []
+    for name, number in codecs:
+        vendor = base[0].replace("@a2dp_source_sbc_codec", f"@usbpods_{name}_source_codec", 1)
+        vendor = vendor.replace("{ i32 0,", f"{{ i32 {number},", 1)
+        vendor = vendor.replace("@__source_codec_init", f"@usbpods_{name}_stream_start", 1)
+        definitions.append(vendor.split(", !dbg")[0])
+    ir = replace_once(ir, base[0], base[0] + "\n" + "\n".join(definitions))
     used = re.search(r"^@llvm.used = appending global \[(\d+) x i8\*\] \[", ir, re.M)
     if used is None:
         raise ValueError("Missing native Source linker retention list")
     ir = replace_once(
         ir, used[0],
-        f"@llvm.used = appending global [{int(used[1]) + 1} x i8*] "
-        "[i8* bitcast (%struct.a2dp_media_codec* @usbpods_lhdc_source_codec to i8*), ",
+        f"@llvm.used = appending global [{int(used[1]) + len(codecs)} x i8*] ["
+        + "".join(f"i8* bitcast (%struct.a2dp_media_codec* @usbpods_{name}_source_codec to i8*), "
+                  for name, _ in codecs),
     )
+    active = "".join(
+        f"  %vendor.is.{name} = icmp eq i8 %vendor.type, {number}\n"
+        for name, number in codecs
+    )
+    condition = "%vendor.is." + codecs[0][0]
+    if len(codecs) == 2:
+        active += "  %vendor.active = or i1 %vendor.is.lhdc, %vendor.is.ldac\n"
+        condition = "%vendor.active"
     ir = edit_function(ir, "a2dp_media_packet_info", lambda code: replace_once(
         code,
         "  %31 = select i1 %29, i8 14, i8 13",
-        "  %lhdc.codec = getelementptr inbounds %struct.a2dp_conn, %struct.a2dp_conn* %0, i32 0, i32 3, i32 0, i32 3\n"
-        "  %lhdc.type = load i8, i8* %lhdc.codec, align 1\n"
-        "  %lhdc.active = icmp eq i8 %lhdc.type, 12\n"
-        "  %lhdc.sbc_len = select i1 %29, i8 14, i8 13\n"
-        "  %31 = select i1 %lhdc.active, i8 12, i8 %lhdc.sbc_len",
+        "  %vendor.codec = getelementptr inbounds %struct.a2dp_conn, %struct.a2dp_conn* %0, i32 0, i32 3, i32 0, i32 3\n"
+        "  %vendor.type = load i8, i8* %vendor.codec, align 1\n"
+        + active
+        + "  %vendor.sbc_len = select i1 %29, i8 14, i8 13\n"
+        + f"  %31 = select i1 {condition}, i8 12, i8 %vendor.sbc_len",
     ))
-    return ir + "\ndeclare i32 @usbpods_lhdc_stream_start(i8*)\n"
+    return ir + "".join(f"\ndeclare i32 @usbpods_{name}_stream_start(i8*)\n" for name, _ in codecs)
 
 
 def main():
-    archive, output, ar, opt, lhdc = sys.argv[1:]
+    if len(sys.argv) not in (6, 7):
+        raise SystemExit("Usage: extend_lhdc_btstack.py archive output ar opt LHDC [LDAC]")
+    archive, output, ar, opt, lhdc = sys.argv[1:6]
+    ldac = sys.argv[6] if len(sys.argv) == 7 else "0"
+    if lhdc not in ("0", "1") or ldac not in ("0", "1"):
+        raise SystemExit("LHDC and LDAC must be 0 or 1")
+    lhdc, ldac = lhdc == "1", ldac == "1"
     archive = Path(archive).resolve()
     output = Path(output).resolve()
     if hashlib.sha256(archive.read_bytes()).hexdigest() != SDK_HASH:
@@ -168,9 +212,10 @@ def main():
     with tempfile.TemporaryDirectory(dir=output.parent) as directory:
         directory = Path(directory)
         objects = []
-        members = [("a2dp.c.o", lambda ir: a2dp(ir, lhdc == "1"))]
-        if lhdc == "1":
-            members.extend((("avdtp.c.o", avdtp), ("a2dp_source.c.o", source)))
+        members = [("a2dp.c.o", lambda ir: a2dp(ir, lhdc, ldac))]
+        if lhdc or ldac:
+            members.extend((("avdtp.c.o", lambda ir: avdtp(ir, lhdc, ldac)),
+                            ("a2dp_source.c.o", lambda ir: source(ir, lhdc, ldac))))
         for member, transform in members:
             obj = directory / member
             obj.write_bytes(subprocess.check_output([ar, "p", archive, member]))

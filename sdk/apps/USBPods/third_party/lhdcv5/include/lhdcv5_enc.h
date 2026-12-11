@@ -150,6 +150,8 @@ int32_t lhdcv5_enc_get_block_size(const lhdcv5_enc_t *h, uint32_t *samples_per_f
 
 /* True when the configured forward transform uses the hardware FFT. */
 bool lhdcv5_enc_uses_hw_fft(const lhdcv5_enc_t *h);
+/* Configure before init/re-init. HW mode still requires the FFT self-test. */
+int32_t lhdcv5_enc_set_hw_fft_enabled(lhdcv5_enc_t *h, bool enabled);
 
 /*
  * Encode exactly one frame of interleaved stereo PCM.

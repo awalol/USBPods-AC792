@@ -72,9 +72,11 @@ static void freq_top_resolve(lv5e_freq_top_t *t) {
   lv5e_enc_lossy_frequency_overlap(t->repeating, t->freqency_win);
   t->pos_twid_scalar_shift = calc_pos_twid_scale_int_bits(t->num2);
   lv5e_fft_reset(&t->kiss_fft_cfg, t->num2, 0);
-#ifdef USBPODS_LHDC_HW_FFT
-  lv5e_fft_check_hw(&t->kiss_fft_cfg, t->frequency_buffers.fft_coef_in,
-                    t->frequency_buffers.fft_coef_out);
+#if USBPODS_LHDC_HW_FFT
+  if (t->allow_hw_fft) {
+    lv5e_fft_check_hw(&t->kiss_fft_cfg, t->frequency_buffers.fft_coef_in,
+                      t->frequency_buffers.fft_coef_out);
+  }
 #endif
 }
 

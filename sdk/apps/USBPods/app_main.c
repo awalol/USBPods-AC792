@@ -25,6 +25,9 @@ const struct task_info task_info_table[] = {
 #if USBPODS_LHDC_SOURCE
     {"usbpods_lhdc", 17, 2048, 0},
 #endif
+#if USBPODS_LDAC_SOURCE
+    {"usbpods_ldac", 17, 4096, 0},
+#endif
     {0, 0, 0, 0, 0},
 };
 

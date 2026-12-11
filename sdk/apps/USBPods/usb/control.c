@@ -110,6 +110,17 @@ u16 usbpods_control_get(u8 id, u8 *out, u16 capacity)
         data[11] = settings.usb_volume;
         put32(data + 12, audio.usb_format);
         data[18] = settings.btn_mode;
+#if USBPODS_LDAC_SOURCE
+        data[19] = USBPODS_LDAC_MODE(settings);
+        data[20] = settings.ldac_quality;
+        data[21] = 1 | (USBPODS_LDAC_HW_FFT ? 2 : 0);
+        data[22] = usbpods_ldac_active_mode(); /* 0: inactive, 1: software, 2: WL83 */
+#endif
+#if USBPODS_LHDC_SOURCE
+        data[23] = usbpods_lhdc_active_mode();
+        data[26] = USBPODS_LHDC_MODE(settings);
+        data[27] = 1 | (USBPODS_LHDC_HW_FFT ? 2 : 0);
+#endif
         spin_lock(&control_lock);
         put16(data + 24, core_temp_mv); /* VTEMP in mV, 0 if unavailable. */
         spin_unlock(&control_lock);
@@ -119,7 +130,7 @@ u16 usbpods_control_get(u8 id, u8 *out, u16 capacity)
         break;
     case 4:
         put16(data, 3);
-        memcpy(data + 2, "AC7925BE-6", 10);
+        memcpy(data + 2, "AC7925BE-8", 10);
         break;
     case 5:
         data[0] = settings.slot + 1;
@@ -276,7 +287,10 @@ static int execute_command(const u8 *data)
     case 1: case 2: case 3: case 4: case 10: case 11: case 12: case 13:
     case 14: case 15: case 16: case 28: case 29: case 30:
 #if USBPODS_LHDC_SOURCE
-    case USBPODS_CMD_LHDC_RATE:
+    case USBPODS_CMD_LHDC_RATE: case USBPODS_CMD_LHDC_MODE:
+#endif
+#if USBPODS_LDAC_SOURCE
+    case USBPODS_CMD_LDAC_MODE: case USBPODS_CMD_LDAC_QUALITY:
 #endif
         return usbpods_bt_control(op, value, extra);
     case 24: case 25: case 26: case 37: case 43: case 49:

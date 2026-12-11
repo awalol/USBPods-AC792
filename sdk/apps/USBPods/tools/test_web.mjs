@@ -6,8 +6,12 @@ const s=status(await fixture(3)), d=detail(await fixture(13)), saved=slots(await
 assert.equal(temperatureDeviceId(await fixture(12)),"1234567889abcdef");
 assert.equal(s.slot,2);assert.equal(s.codec,1);assert.equal(s.uac,1);
 assert.equal(s.usbRate,96000);assert.equal(s.usbBits,24);
+assert.equal(s.ldacMode,1);assert.equal(s.ldacQuality,2);
+assert.equal(s.ldacBackendMask,3);assert.equal(s.ldacActiveMode,0);
+const oldStatus=await fixture(3);oldStatus.fill(0,19,23);
+assert.equal(status(oldStatus).ldacBackendMask,0);
 assert.equal(s.peer,"06:05:04:03:02:01");
-assert.equal(d.preference,4);assert.equal(d.supported,0x22);assert.equal(d.actual,1);
+assert.equal(d.preference,4);assert.equal(d.supported,0x2a);assert.equal(d.actual,1);
 assert.equal(d.rate,48000);assert.equal(d.bitpool,53);assert.equal(d.nchannels,2);
 assert.equal(d.bits,16);
 const s24Detail=await fixture(13);s24Detail[6]=5;s24Detail[7]|=128;

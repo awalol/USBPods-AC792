@@ -248,8 +248,11 @@ static unsigned int verify_stream(u32 bitrate)
     assert(!usbpods_lhdc_stream_start(NULL));
 #ifdef USBPODS_LHDC_HW_FFT
     unsigned int probe_calls = fft_calls;
-    assert(lhdcv5_enc_uses_hw_fft(lhdc_pending));
+    assert(lhdcv5_enc_uses_hw_fft(lhdc_pending) ==
+           (USBPODS_LHDC_MODE(cfg) && !fft_bad_direction));
 #endif
+    assert(usbpods_lhdc_active_mode() ==
+           (lhdcv5_enc_uses_hw_fft(lhdc_pending) ? 2 : 1));
     for (unsigned int f = 0; f < 80; f++) {
         u8 pcm[2880], *dest = pcm;
         for (unsigned int i = 0; i < frame_samples; i++) {
@@ -264,7 +267,8 @@ static unsigned int verify_stream(u32 bitrate)
         usbpods_audio_pump(NULL);
     }
 #ifdef USBPODS_LHDC_HW_FFT
-    assert(fft_calls > probe_calls);
+    if (USBPODS_LHDC_MODE(cfg) && !fft_bad_direction) assert(fft_calls > probe_calls);
+    else assert(fft_calls == probe_calls);
 #endif
     assert(retries == 1 && sent_frames >= 78 && sent_frames <= 80 && !overflow_bytes);
     assert(media_ready_posts > original_posts);
@@ -425,6 +429,7 @@ int main(void)
 {
 #ifdef USBPODS_LHDC_HW_FFT
     verify_fft_fallback();
+    cfg.encoder_modes = 2;
 #endif
     struct avdtp *session = &conn.session;
     struct _avdtp_local_sep *sbc = &session->local_seps[0];
@@ -478,6 +483,15 @@ int main(void)
     usbpods_audio_init();
     usbpods_audio_usb_format(48000, 2, 16, 1);
     unsigned int bytes_256 = verify_stream(256000);
+#ifdef USBPODS_LHDC_HW_FFT
+    cfg.encoder_modes = 0;
+    verify_stream(256000); /* No HW self-test or encoding calls in software mode. */
+    cfg.encoder_modes = 2;
+    fft_bad_direction = 1;
+    verify_stream(256000); /* Requested HW fails validation and reports software. */
+    fft_bad_direction = 0;
+    verify_stream(256000);
+#endif
 
     /* With the original target, a sink floor of 400 keeps LHDC at 400. */
     session->core.discovery = 0x0134;

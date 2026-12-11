@@ -35,6 +35,9 @@ typedef int OS_MUTEX;
 #define spin_unlock(x) ((void)(x))
 #define USBPODS_SETTINGS_ID 1
 #define USBPODS_LHDC_SOURCE 1
+#define USBPODS_LHDC_HW_FFT 1
+#define USBPODS_LDAC_SOURCE 1
+#define USBPODS_LDAC_HW_FFT 1
 #define USB_AUDIO_VERSION 0x10
 #define USB_TYPE_CLASS 0x20
 #define USB_TYPE_MASK 0x60
@@ -79,6 +82,8 @@ struct settings_v2 {
 static u8 vm[512], rx[16];
 static int vm_size, writes, write_fail, bt_calls, irq, key_calls, update_calls, applied_volume;
 static const u8 *replay_during_execution;
+u8 usbpods_ldac_active_mode(void) { return 0; }
+u8 usbpods_lhdc_active_mode(void) { return 2; }
 static u32 rx_size, tx_size;
 static u32 temp_sample = 1, vbg_sample = 256;
 static u8 flash_id[16] = {0x12,0x34,0x56,0x78,0x89,0xab,0xcd,0xef,0x99};
@@ -121,7 +126,8 @@ void usbpods_audio_software_volume(u8 volume){assert(!irq);applied_volume=volume
 int usbpods_bt_control(u8 op,u8 value,u8 extra){
     assert(!irq);
     bt_calls++;
-    if (op == USBPODS_CMD_LHDC_RATE) return usbpods_settings_option(op,value,extra);
+    if (op == USBPODS_CMD_LHDC_RATE || op == USBPODS_CMD_LHDC_MODE || op == USBPODS_CMD_LDAC_MODE ||
+        op == USBPODS_CMD_LDAC_QUALITY) return usbpods_settings_option(op,value,extra);
     if (replay_during_execution) {
         const u8 *retry=replay_during_execution;
         replay_during_execution=NULL;
@@ -171,7 +177,8 @@ int main(int argc,char **argv){
     usbpods_settings_init();
     struct usbpods_settings cfg;
     usbpods_settings_get(&cfg);
-    assert(cfg.version==3&&cfg.slot==1&&cfg.usb_volume==100&&cfg.connmode==1&&cfg.lhdc_rate==1);
+    assert(cfg.version==5&&cfg.slot==1&&cfg.usb_volume==100&&cfg.connmode==1&&cfg.lhdc_rate==USBPODS_LHDC_RATE_400);
+    assert(USBPODS_LDAC_MODE(cfg)==1&&USBPODS_LHDC_MODE(cfg)==1);
     assert(!memcmp(cfg.slots[1].addr,old.slots[1].addr,6));
     assert(!strcmp(cfg.slots[1].name,"MOONDROP EDGE 2"));
     usbpods_settings_tick(NULL);assert(writes==1&&vm_size==sizeof(cfg));
@@ -183,9 +190,22 @@ int main(int argc,char **argv){
     old2.crc=crc(&old2,offsetof(struct settings_v2,crc));
     memcpy(vm,&old2,sizeof(old2));vm_size=sizeof(old2);
     usbpods_settings_init();usbpods_settings_get(&cfg);
-    assert(cfg.version==3&&cfg.slot==1&&cfg.boot_connect==1&&cfg.preferred_codec==5&&cfg.codec_dis==8&&
-           cfg.connmode==3&&cfg.usb_volume==77&&cfg.btn_mode==4&&cfg.lhdc_rate==USBPODS_LHDC_RATE_256);
+    assert(cfg.version==5&&cfg.slot==1&&cfg.boot_connect==1&&cfg.preferred_codec==5&&cfg.codec_dis==8&&
+           cfg.connmode==3&&cfg.usb_volume==77&&cfg.btn_mode==4&&cfg.lhdc_rate==USBPODS_LHDC_RATE_400);
+    assert(USBPODS_LDAC_MODE(cfg)==1);
     assert(!memcmp(cfg.slots,old.slots,sizeof(cfg.slots)));
+    /* v3 reserved bytes are not options; preserve its LHDC setting and keys. */
+    cfg.version=3;cfg.lhdc_rate=5;cfg.encoder_modes=cfg.ldac_quality=255;
+    cfg.crc=crc(&cfg,offsetof(struct usbpods_settings,crc));
+    memcpy(vm,&cfg,sizeof(cfg));vm_size=sizeof(cfg);
+    usbpods_settings_init();usbpods_settings_get(&cfg);
+    assert(cfg.version==5&&cfg.lhdc_rate==5&&USBPODS_LDAC_MODE(cfg)==1&&USBPODS_LHDC_MODE(cfg)==1&&!cfg.ldac_quality);
+    assert(!memcmp(cfg.slots,old.slots,sizeof(cfg.slots)));
+    assert(usbpods_settings_option(USBPODS_CMD_LHDC_RATE,1,0)==USBPODS_OK);
+    assert(usbpods_settings_option(USBPODS_CMD_LDAC_MODE,2,0)==USBPODS_INVALID);
+    assert(usbpods_settings_option(USBPODS_CMD_LDAC_QUALITY,3,0)==USBPODS_INVALID);
+    assert(usbpods_settings_option(USBPODS_CMD_LDAC_MODE,1,0)==USBPODS_OK);
+    assert(usbpods_settings_option(USBPODS_CMD_LDAC_QUALITY,2,0)==USBPODS_OK);
     assert(usbpods_settings_option(49,4,0)==USBPODS_OK);
     assert(usbpods_settings_option(43,0x3c,0)==USBPODS_OK);
     assert(usbpods_settings_option(43,2,0)==USBPODS_INVALID); /* mandatory SBC */
@@ -196,7 +216,8 @@ int main(int argc,char **argv){
     usbpods_settings_revisions(&current,&saved);assert(current!=saved);
     write_fail=0;assert(!usbpods_settings_flush());
     usbpods_settings_revisions(&current,&saved);assert(current==saved);
-    usbpods_settings_init();usbpods_settings_get(&cfg);assert(cfg.preferred_codec==4&&cfg.codec_dis==0x3c&&cfg.lhdc_rate==1);
+    usbpods_settings_init();usbpods_settings_get(&cfg);
+    assert(cfg.preferred_codec==4&&cfg.codec_dis==0x3c&&cfg.lhdc_rate==1&&USBPODS_LDAC_MODE(cfg)==1&&cfg.ldac_quality==2);
 
     /* Negotiation is independent of encoder START, preference and masks. */
     sbc_t sbc={0};sbc.frequency=3;sbc.blocks=3;sbc.subbands=1;sbc.mode=3;sbc.bitpool=53;
@@ -287,6 +308,29 @@ int main(int argc,char **argv){
     usbpods_settings_tick(NULL);get_ack(buf);assert(!memcmp(buf+32,buf+36,4));
     usbpods_settings_init();get_ack(buf);assert(buf[62]==USBPODS_LHDC_RATE_1000);
 
+    /* New LDAC commands run on the same bounded task drain, never in IRQ. */
+    for (int op=USBPODS_CMD_LDAC_MODE;op<=USBPODS_CMD_LDAC_QUALITY;op++) {
+        memset(cmd,0,8);cmd[0]=op;cmd[1]=0;cmd[6]=op;
+        bt_before=bt_calls;
+        irq=1;assert(usbpods_control_set(2,cmd,8)==USBPODS_PENDING);
+        assert(bt_calls==bt_before);irq=0;
+        usbpods_control_tick();get_ack(buf);
+        assert(buf[1]==USBPODS_OK&&buf[2]==op&&bt_calls==bt_before+1);
+        assert(usbpods_control_set(2,cmd,8)==USBPODS_OK);
+        usbpods_control_tick();assert(bt_calls==bt_before+1);
+    }
+    assert(usbpods_settings_option(USBPODS_CMD_LDAC_MODE,1,0)==USBPODS_OK);
+    assert(usbpods_settings_option(USBPODS_CMD_LDAC_QUALITY,2,0)==USBPODS_OK);
+    usbpods_settings_tick(NULL);
+    assert(usbpods_control_get(3,buf,sizeof(buf))==40&&buf[19]==1&&buf[20]==2&&buf[21]==3&&buf[22]==0);
+    assert(buf[23]==2&&buf[26]==1&&buf[27]==3);
+    memset(cmd,0,8);cmd[0]=USBPODS_CMD_LHDC_MODE;cmd[1]=0;cmd[6]=54;
+    irq=1;assert(usbpods_control_set(2,cmd,8)==USBPODS_PENDING);irq=0;
+    usbpods_control_tick();get_ack(buf);assert(buf[1]==USBPODS_OK);
+    assert(usbpods_control_get(3,buf,sizeof(buf))==40&&buf[19]==1&&buf[26]==0);
+    assert(usbpods_settings_option(USBPODS_CMD_LHDC_MODE,1,0)==USBPODS_OK);
+    usbpods_settings_tick(NULL);
+
     /* Exercise actual HID/EP0 setup handlers, not just report builders. */
     unsigned char diag[122];
     memset(diag, 0xa5, sizeof(diag));
@@ -314,7 +358,7 @@ int main(int argc,char **argv){
     char path[1024];int ids[]={3,4,5,6,8,12,13};
     for(int i=0;i<7;i++){snprintf(path,sizeof(path),"%s/report-%d.bin",argv[1],ids[i]);save_fixture(path,ids[i]);}
     usbpods_codec_clear();usbpods_codec_get(&live);assert(!live.codec&&!live.rate&&live.generation>g);
-    puts("PASS: v1/v2 migration, persisted codec/bitrate options/CRC/failure retry, final SBC state, "
+    puts("PASS: v1/v2/v3 migration, persisted codec/LDAC/LHDC modes/bitrate options/CRC/failure retry, final SBC state, "
          "wire reports/MAC/short GET, bounded IRQ queue/replay/reset, unsupported commands, "
          "HID ID/Feature/length checks and WebUSB EP0 payload");
 }

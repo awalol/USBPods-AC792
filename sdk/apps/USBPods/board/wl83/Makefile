@@ -292,8 +292,11 @@ cxx_SRC_FILES :=
 # Native SBC is provided by this SDK's media.a.
 UAC ?= 1
 LHDC ?= 1
+LDAC ?= 1
+LDAC_HW_FFT ?= 1
+LHDC_HW_FFT ?= 1
 BTSTACK_ORIGINAL := ../../../../cpu/wl83/liba/btstack.a
-BTSTACK := $(BUILD_DIR)/btstack-usbpods-$(LHDC).a
+BTSTACK := $(BUILD_DIR)/btstack-usbpods-$(LHDC)-$(LDAC).a
 ifeq ($(OS), Windows_NT)
 PYTHON ?= python
 OPT := $(TOOL_DIR)/opt.exe
@@ -312,12 +315,32 @@ endif
 ifeq ($(LHDC),1)
 LHDC_DIR := ../../../../apps/USBPods/third_party/lhdcv5
 LHDC_SOURCES := $(wildcard $(LHDC_DIR)/src/*.c)
-c_SRC_FILES += ../../../../apps/USBPods/audio/lhdc_source.c $(LHDC_SOURCES) \
-	../../../../audio/cpu/wl83/audio_accelerator/hw_fft.c
+c_SRC_FILES += ../../../../apps/USBPods/audio/lhdc_source.c $(LHDC_SOURCES)
 INCLUDES += -I$(LHDC_DIR)/include
-DEFINES += -DUSBPODS_LHDC_SOURCE=1 -DLHDCV5_MAX_SAMPLE_RATE=96000 -DUSBPODS_LHDC_HW_FFT=1
+DEFINES += -DUSBPODS_LHDC_SOURCE=1 -DLHDCV5_MAX_SAMPLE_RATE=96000 -DUSBPODS_LHDC_HW_FFT=$(LHDC_HW_FFT)
 else ifneq ($(LHDC),0)
 $(error LHDC must be 0 or 1)
+endif
+
+ifneq ($(filter $(LHDC_HW_FFT),0 1),$(LHDC_HW_FFT))
+$(error LHDC_HW_FFT must be 0 or 1)
+endif
+
+ifeq ($(LDAC),1)
+LDAC_DIR := ../../../../apps/USBPods/third_party/ldac
+LDAC_SOURCES := $(LDAC_DIR)/src/ldaclib.c $(LDAC_DIR)/src/ldacBT.c
+c_SRC_FILES += ../../../../apps/USBPods/audio/ldac_source.c \
+	../../../../apps/USBPods/audio/ldac_encoder.c $(LDAC_SOURCES)
+INCLUDES += -I$(LDAC_DIR)/inc -I$(LDAC_DIR)/src
+DEFINES += -DUSBPODS_LDAC_SOURCE=1 -DUSBPODS_LDAC_HW_FFT=$(LDAC_HW_FFT)
+else ifneq ($(LDAC),0)
+$(error LDAC must be 0 or 1)
+endif
+ifneq ($(filter $(LDAC_HW_FFT),0 1),$(LDAC_HW_FFT))
+$(error LDAC_HW_FFT must be 0 or 1)
+endif
+ifneq ($(filter 1,$(LHDC) $(LDAC)),)
+c_SRC_FILES += ../../../../audio/cpu/wl83/audio_accelerator/hw_fft.c
 endif
 
 # 链接参数
@@ -426,11 +449,11 @@ endif
 $(OBJS): Makefile ../../../../apps/USBPods/board/wl83/.uac-config
 
 ../../../../apps/USBPods/board/wl83/.uac-config: force_build_stamp
-	$(QUITE) $(PYTHON) ../../tools/build_config.py $(UAC) $(LHDC)
+	$(QUITE) $(PYTHON) ../../tools/build_config.py $(UAC) $(LHDC) $(LDAC) $(LDAC_HW_FFT) $(LHDC_HW_FFT)
 
 $(BTSTACK): $(BTSTACK_ORIGINAL) ../../tools/extend_lhdc_btstack.py
 	$(info +EXTEND $<)
-	$(QUITE) $(PYTHON) ../../tools/extend_lhdc_btstack.py $< $@ $(AR) $(OPT) $(LHDC)
+	$(QUITE) $(PYTHON) ../../tools/extend_lhdc_btstack.py $< $@ $(AR) $(OPT) $(LHDC) $(LDAC)
 
 ifeq ($(LHDC),1)
 $(addprefix $(BUILD_DIR)/,$(LHDC_SOURCES:$(ROOT_PREFIX)/%.c=%.c.o)): CFLAGS += -fwrapv

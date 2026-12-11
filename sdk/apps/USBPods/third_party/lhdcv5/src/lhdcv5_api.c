@@ -46,6 +46,7 @@ static int params_new(lv5e_parameters_t *p, uint32_t version) {
   if (lv5e_enc_context_set_version(&p->lhdc_enc, version) != 0) {
     return LV5E_INT_ERR;
   }
+  p->lhdc_enc.ebuffer.frequency_mem.allow_hw_fft = true;
   p->version = version;
   p->sample_rate = LHDC_SR_48000HZ;
   p->bits_per_sample = LHDCBT_SMPL_FMT_S24;
@@ -572,12 +573,25 @@ int32_t lhdcv5_enc_get_block_size(const lhdcv5_enc_t *h, uint32_t *samples_per_f
 }
 
 bool lhdcv5_enc_uses_hw_fft(const lhdcv5_enc_t *h) {
-#ifdef USBPODS_LHDC_HW_FFT
+#if USBPODS_LHDC_HW_FFT
   return h && h->enc.lhdc_enc.ebuffer.frequency_mem.kiss_fft_cfg.hw_reciprocal_q31;
 #else
   (void)h;
   return false;
 #endif
+}
+
+int32_t lhdcv5_enc_set_hw_fft_enabled(lhdcv5_enc_t *h, bool enabled) {
+  if (!h) return LHDC_FRET_INVALID_HANDLE_CB;
+#if !USBPODS_LHDC_HW_FFT
+  if (enabled) return LHDC_FRET_INVALID_INPUT_PARAM;
+#endif
+  lv5e_freq_top_t *frequency = &h->enc.lhdc_enc.ebuffer.frequency_mem;
+  frequency->allow_hw_fft = enabled;
+#if USBPODS_LHDC_HW_FFT
+  if (!enabled) frequency->kiss_fft_cfg.hw_reciprocal_q31 = 0;
+#endif
+  return LHDC_FRET_SUCCESS;
 }
 
 int32_t lhdcv5_enc_encode(lhdcv5_enc_t *h, const uint8_t *in_pcm, size_t in_pcm_len,

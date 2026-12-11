@@ -5,7 +5,7 @@
 #include "usbpods.h"
 
 #define SETTINGS_MAGIC 0x55504253u
-#define SETTINGS_VERSION 3
+#define SETTINGS_VERSION 5
 
 /* Preserve the previously verified v1 slots and keys when adding options. */
 struct settings_v1 {
@@ -16,8 +16,10 @@ struct settings_v1 {
     u32 crc;
 };
 
-/* v3 consumes one reserved v2 byte without moving the CRC or the VM record. */
+/* v5 packs the two FFT modes into v4's mode byte; CRC/VM size stay fixed. */
 _Static_assert(__builtin_offsetof(struct usbpods_settings, lhdc_rate) == 89 &&
+               __builtin_offsetof(struct usbpods_settings, encoder_modes) == 90 &&
+               __builtin_offsetof(struct usbpods_settings, ldac_quality) == 91 &&
                __builtin_offsetof(struct usbpods_settings, crc) == 92 &&
                sizeof(struct usbpods_settings) == 96, "USBPods v2 VM layout changed");
 
@@ -49,7 +51,13 @@ static void settings_defaults(void)
     settings.connmode = 1;
     settings.usb_volume = 100;
     settings.btn_mode = 3;
-    settings.lhdc_rate = USBPODS_LHDC_RATE_256;
+    settings.lhdc_rate = USBPODS_LHDC_RATE_400;
+#if USBPODS_LDAC_SOURCE && USBPODS_LDAC_HW_FFT
+    settings.encoder_modes |= 1;
+#endif
+#if USBPODS_LHDC_HW_FFT
+    settings.encoder_modes |= 2;
+#endif
 }
 
 int usbpods_slot_valid(const struct usbpods_slot *slot)
@@ -83,22 +91,48 @@ void usbpods_settings_init(void)
         }
     }
     if (len != sizeof(settings) || settings.magic != SETTINGS_MAGIC ||
-        (settings.version != SETTINGS_VERSION && settings.version != 2) ||
+        (settings.version != SETTINGS_VERSION && settings.version != 2 &&
+         settings.version != 3 && settings.version != 4) ||
         settings.slot >= USBPODS_SLOT_COUNT || settings.boot_connect > 1 ||
         settings.preferred_codec > USBPODS_CODEC_LHDC || (settings.codec_dis & ~0x3c) ||
         (settings.connmode != 1 && settings.connmode != 3) || settings.usb_volume > 100 ||
         (settings.btn_mode != 1 && settings.btn_mode != 3 && settings.btn_mode != 4) ||
-        (settings.version == SETTINGS_VERSION &&
+        (settings.version >= 3 &&
          (settings.lhdc_rate < USBPODS_LHDC_RATE_256 || settings.lhdc_rate > USBPODS_LHDC_RATE_1000)) ||
+        (settings.version >= 4 && settings.ldac_quality > 2) ||
+        (settings.version == 4 && settings.encoder_modes > 1) ||
+        (settings.version == SETTINGS_VERSION && (settings.encoder_modes & ~3u)) ||
         settings.crc != settings_crc(&settings, offsetof(struct usbpods_settings, crc))) {
         settings_defaults();
         revision++;
-    } else if (settings.version == 2) {
+    } else if (settings.version < SETTINGS_VERSION) {
+        if (settings.version == 2) settings.lhdc_rate = USBPODS_LHDC_RATE_400;
+        if (settings.version < 4) {
+            settings.encoder_modes = settings.ldac_quality = 0;
+#if USBPODS_LDAC_SOURCE && USBPODS_LDAC_HW_FFT
+            settings.encoder_modes |= 1;
+#endif
+        }
+#if USBPODS_LHDC_HW_FFT
+        settings.encoder_modes |= 2;
+#endif
         settings.version = SETTINGS_VERSION;
-        settings.lhdc_rate = USBPODS_LHDC_RATE_256;
         settings.crc = settings_crc(&settings, offsetof(struct usbpods_settings, crc));
         revision++;
     }
+#if USBPODS_LDAC_SOURCE && !USBPODS_LDAC_HW_FFT
+    /* A software-only image can load settings saved by an optimized image. */
+    if (USBPODS_LDAC_MODE(settings)) {
+        settings.encoder_modes &= ~1u;
+        revision++;
+    }
+#endif
+#if USBPODS_LHDC_SOURCE && !USBPODS_LHDC_HW_FFT
+    if (USBPODS_LHDC_MODE(settings)) {
+        settings.encoder_modes &= ~2u;
+        revision++;
+    }
+#endif
     for (int i = 0; i < USBPODS_SLOT_COUNT; i++) {
         settings.slots[i].name[USBPODS_NAME_LEN - 1] = 0;
     }
@@ -106,6 +140,31 @@ void usbpods_settings_init(void)
 
 int usbpods_settings_option(u8 command, u8 value, u8 extra)
 {
+    if (command == USBPODS_CMD_LDAC_MODE || command == USBPODS_CMD_LHDC_MODE) {
+        if (value > 1) return USBPODS_INVALID;
+        if (command == USBPODS_CMD_LDAC_MODE) {
+#if !USBPODS_LDAC_SOURCE
+            return USBPODS_UNSUPPORTED;
+#elif !USBPODS_LDAC_HW_FFT
+            if (value) return USBPODS_UNSUPPORTED;
+#endif
+        } else {
+#if !USBPODS_LHDC_SOURCE
+            return USBPODS_UNSUPPORTED;
+#elif !USBPODS_LHDC_HW_FFT
+            if (value) return USBPODS_UNSUPPORTED;
+#endif
+        }
+        u8 bit = command == USBPODS_CMD_LDAC_MODE ? 1 : 2;
+        spin_lock(&settings_lock);
+        u8 modes = (settings.encoder_modes & ~bit) | (value ? bit : 0);
+        if (modes != settings.encoder_modes) {
+            settings.encoder_modes = modes;
+            revision++;
+        }
+        spin_unlock(&settings_lock);
+        return USBPODS_OK;
+    }
     u8 *field = NULL;
     if (command == 24) {
         if (extra > 1) {
@@ -138,6 +197,13 @@ int usbpods_settings_option(u8 command, u8 value, u8 extra)
     } else if (command == USBPODS_CMD_LHDC_RATE) {
         if (value < USBPODS_LHDC_RATE_256 || value > USBPODS_LHDC_RATE_1000) return USBPODS_INVALID;
         field = &settings.lhdc_rate;
+    } else if (command == USBPODS_CMD_LDAC_QUALITY) {
+#if USBPODS_LDAC_SOURCE
+        if (value > 2) return USBPODS_INVALID;
+        field = &settings.ldac_quality;
+#else
+        return USBPODS_UNSUPPORTED;
+#endif
     } else {
         return USBPODS_UNSUPPORTED;
     }

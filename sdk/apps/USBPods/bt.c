@@ -50,6 +50,9 @@ static u32 logged_generation;
 static u8 logged_media_open;
 static u32 sbc_requested_format;
 static u32 usb_reconnect_format;
+#if USBPODS_LDAC_SOURCE
+static u32 ldac_requested_format;
+#endif
 #if USBPODS_LHDC_SOURCE
 static u32 lhdc_requested_format;
 #endif
@@ -104,6 +107,12 @@ static void disconnect_peer(u8 action);
 u32 usbpods_codec_requested_format(u8 codec)
 {
     u32 format = usbpods_audio_preferred_format();
+#if USBPODS_LDAC_SOURCE
+    if (codec == USBPODS_CODEC_LDAC) {
+        ldac_requested_format = format;
+        return format;
+    }
+#endif
 #if USBPODS_LHDC_SOURCE
     if (codec == USBPODS_CODEC_LHDC) {
         lhdc_requested_format = format;
@@ -121,6 +130,9 @@ static int reconnect_for_usb_format(const struct usbpods_audio_snapshot *live)
     }
     u32 desired = usbpods_audio_preferred_format();
     u32 requested = sbc_requested_format;
+#if USBPODS_LDAC_SOURCE
+    if (live->codec == USBPODS_CODEC_LDAC) requested = ldac_requested_format;
+#endif
 #if USBPODS_LHDC_SOURCE
     if (live->codec == USBPODS_CODEC_LHDC) {
         requested = lhdc_requested_format;
@@ -160,6 +172,7 @@ static int reconnect_for_lhdc_rate(u8 target)
         return 0;
     }
     puts("USBPods: LHDC target changed; reconnecting peer\n");
+    a2dp_sbc_encoder_init(NULL);
     disconnect_peer('r');
     return disconnecting;
 }
@@ -323,6 +336,20 @@ static void a2dp_connected(void)
      * successful bt_a2dp_source_init and Source media readiness. */
 #if USBPODS_LHDC_SOURCE
     u32 lhdc_bitrate = usbpods_lhdc_source_bitrate(peer);
+#endif
+#if USBPODS_LDAC_SOURCE
+    u32 ldac_format = usbpods_ldac_source_format(peer);
+    if (ldac_format) {
+        struct usbpods_settings ldac_cfg;
+        usbpods_settings_get(&ldac_cfg);
+        static const u32 ldac_bps[] = {990000, 660000, 330000};
+        static const u32 ldac_44_bps[] = {909000, 606000, 303000};
+        u32 bitrate = USBPODS_PCM_RATE(ldac_format) == 44100
+                      ? ldac_44_bps[ldac_cfg.ldac_quality] : ldac_bps[ldac_cfg.ldac_quality];
+        usbpods_codec_negotiated_ldac(ldac_format, bitrate);
+    } else
+#endif
+#if USBPODS_LHDC_SOURCE
     if (lhdc_bitrate) {
         usbpods_codec_negotiated_lhdc(usbpods_lhdc_source_format(peer), lhdc_bitrate);
     } else
@@ -428,6 +455,9 @@ static void after_disconnect(void)
     usbpods_codec_clear();
     logged_media_open = 0;
     sbc_requested_format = 0;
+#if USBPODS_LDAC_SOURCE
+    ldac_requested_format = 0;
+#endif
 #if USBPODS_LHDC_SOURCE
     lhdc_requested_format = 0;
 #endif
@@ -665,7 +695,34 @@ int usbpods_bt_control(u8 command, u8 value, u8 extra)
 {
     struct usbpods_settings cfg;
     usbpods_settings_get(&cfg);
+#if USBPODS_LDAC_SOURCE
+    if (command == USBPODS_CMD_LDAC_MODE || command == USBPODS_CMD_LDAC_QUALITY) {
+        int result = usbpods_settings_option(command, value, extra);
+        u8 previous = command == USBPODS_CMD_LDAC_MODE ? USBPODS_LDAC_MODE(cfg) : cfg.ldac_quality;
+        if (result == USBPODS_OK && previous != value && channel_open &&
+            !disconnecting && usbpods_ldac_source_format(peer)) {
+            puts("USBPods: LDAC settings changed; reconnecting peer\n");
+            /* Stop consuming USB PCM before the SDK's HCI teardown waits.
+             * Otherwise old-session PCM fills the ring while sends pause. */
+            a2dp_sbc_encoder_init(NULL);
+            disconnect_peer('r');
+            publish_snapshot();
+        }
+        return result;
+    }
+#endif
 #if USBPODS_LHDC_SOURCE
+    if (command == USBPODS_CMD_LHDC_MODE) {
+        int result = usbpods_settings_option(command, value, extra);
+        if (result == USBPODS_OK && USBPODS_LHDC_MODE(cfg) != value &&
+            channel_open && !disconnecting && usbpods_lhdc_source_format(peer)) {
+            puts("USBPods: LHDC FFT mode changed; reconnecting peer\n");
+            a2dp_sbc_encoder_init(NULL);
+            disconnect_peer('r');
+            publish_snapshot();
+        }
+        return result;
+    }
     if (command == USBPODS_CMD_LHDC_RATE) {
         int result = usbpods_settings_option(command, value, extra);
         if (result == USBPODS_OK && cfg.lhdc_rate != value) {
@@ -1000,7 +1057,7 @@ static void request_pump(void)
     }
 }
 
-#if USBPODS_LHDC_SOURCE
+#if USBPODS_LHDC_SOURCE || USBPODS_LDAC_SOURCE
 void usbpods_bt_media_ready(void)
 {
     /* A running LHDC encoder already has a native A2DP START. */

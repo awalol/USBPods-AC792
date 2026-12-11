@@ -14,6 +14,13 @@ void usbpods_console_status(void)
            usbpods_codec_name(cfg.preferred_codec));
     printf("Selected slot: %u; boot connect: %s\n", cfg.slot + 1,
            cfg.boot_connect ? "on" : "off");
+#if USBPODS_LDAC_SOURCE
+    printf("LDAC: requested FFT=%s quality=%s\n", USBPODS_LDAC_MODE(cfg) ? "WL83" : "software",
+           cfg.ldac_quality == 0 ? "HQ" : cfg.ldac_quality == 1 ? "SQ" : "MQ");
+#endif
+#if USBPODS_LHDC_SOURCE
+    printf("LHDC: requested FFT=%s\n", USBPODS_LHDC_MODE(cfg) ? "WL83" : "software");
+#endif
     for (int i = 0; i < USBPODS_SLOT_COUNT; i++) {
         const struct usbpods_slot *slot = &cfg.slots[i];
         printf("%d: %s", i + 1, usbpods_slot_valid(slot) ? slot->name : "<empty>");

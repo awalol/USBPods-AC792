@@ -22,6 +22,11 @@ enum usbpods_lhdc_rate {
     USBPODS_LHDC_RATE_900, USBPODS_LHDC_RATE_1000,
 };
 #define USBPODS_CMD_LHDC_RATE 51
+#define USBPODS_CMD_LDAC_MODE 52
+#define USBPODS_CMD_LDAC_QUALITY 53
+#define USBPODS_CMD_LHDC_MODE 54
+#define USBPODS_LDAC_MODE(cfg) ((cfg).encoder_modes & 1u)
+#define USBPODS_LHDC_MODE(cfg) (((cfg).encoder_modes >> 1) & 1u)
 #define USBPODS_PCM_FORMAT(rate, bits) ((rate) | ((u32)(bits) << 20))
 #define USBPODS_PCM_RATE(format) ((format) & 0xfffff)
 #define USBPODS_PCM_BITS(format) ((format) >> 20)
@@ -44,7 +49,8 @@ struct usbpods_settings {
     u8 usb_volume;
     u8 btn_mode;
     u8 lhdc_rate; /* enum usbpods_lhdc_rate */
-    u8 reserved[2];
+    u8 encoder_modes; /* bit 0: LDAC WL83 FFT; bit 1: LHDC WL83 FFT */
+    u8 ldac_quality; /* 0: HQ, 1: SQ, 2: MQ */
     u32 crc;
 };
 
@@ -127,6 +133,13 @@ u32 usbpods_lhdc_source_format(const u8 *addr);
 u32 usbpods_lhdc_source_bitrate(const u8 *addr);
 u32 usbpods_lhdc_stream_bitrate(const u8 *addr, unsigned int payload_bytes);
 void usbpods_codec_negotiated_lhdc(u32 format, u32 bitrate);
+u8 usbpods_lhdc_active_mode(void);
+#endif
+#if USBPODS_LDAC_SOURCE
+u32 usbpods_ldac_source_format(const u8 *addr);
+u8 usbpods_ldac_source_channels(const u8 *addr);
+void usbpods_codec_negotiated_ldac(u32 format, u32 bitrate);
+u8 usbpods_ldac_active_mode(void);
 #endif
 void usbpods_codec_stream(u8 active);
 void usbpods_codec_clear(void);
@@ -160,7 +173,7 @@ void usbpods_audio_rx(void *priv, void *data, int len);
 void usbpods_audio_volume(u16 left, u16 right);
 void usbpods_audio_software_volume(u8 volume);
 void usbpods_audio_pump(void *unused);
-#if USBPODS_LHDC_SOURCE
+#if USBPODS_LHDC_SOURCE || USBPODS_LDAC_SOURCE
 /* Called by the encoder task, never by USB IRQ. Sends remain on btstack. */
 void usbpods_bt_media_ready(void);
 #endif
