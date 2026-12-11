@@ -1031,7 +1031,7 @@ int usbpods_bt_init(void)
     gpio_set_pull_down(TCFG_RF_SWITCH_IO, 0);
     gpio_set_die(TCFG_RF_SWITCH_IO, 1);
     gpio_direction_output(TCFG_RF_SWITCH_IO, TCFG_RF_SWITCH_INTERNAL);
-    bt_max_pwr_set(8, 6, 6, 8);
+    bt_max_pwr_set(10, 6, 6, 10);
     bt_set_user_ctrl_conn_num(1);
     set_bt_data_rate_acl_3mbs_mode(1);
     bt_set_page_timeout_value(8000);
