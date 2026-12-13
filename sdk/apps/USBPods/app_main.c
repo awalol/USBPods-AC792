@@ -51,7 +51,7 @@ void app_default_event_handler(struct sys_event *event)
                 switch (USBPODS_SHORT_BUTTON(cfg)) {
                 case USBPODS_SHORT_VOLUME_UP: usbpods_console_input('['); break;
                 case USBPODS_SHORT_PLAY_PAUSE: usbpods_console_input('/'); break;
-                case USBPODS_SHORT_DISCONNECT: usbpods_console_input('d'); break;
+                case USBPODS_SHORT_TOGGLE_CONNECTION: usbpods_console_input('t'); break;
                 }
             } else if (key->action == KEY_EVENT_DOUBLE_CLICK) {
                 usbpods_console_input(cfg.slot ? '1' : '2');

@@ -25,7 +25,7 @@ enum usbpods_short_action {
     USBPODS_SHORT_VOLUME_UP = 1,
     USBPODS_SHORT_PLAY_PAUSE = 3,
     USBPODS_SHORT_NONE = 4,
-    USBPODS_SHORT_DISCONNECT = 5,
+    USBPODS_SHORT_TOGGLE_CONNECTION = 5,
 };
 enum usbpods_long_action {
     USBPODS_LONG_PAIR_OFFLINE = 1,

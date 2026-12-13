@@ -46,7 +46,7 @@ static u32 settings_crc(const void *data, unsigned int size)
 static int short_action_valid(u8 action)
 {
     return action == USBPODS_SHORT_VOLUME_UP || action == USBPODS_SHORT_PLAY_PAUSE ||
-           action == USBPODS_SHORT_NONE || action == USBPODS_SHORT_DISCONNECT;
+           action == USBPODS_SHORT_NONE || action == USBPODS_SHORT_TOGGLE_CONNECTION;
 }
 
 static int long_action_valid(u8 action)

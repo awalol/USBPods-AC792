@@ -717,6 +717,10 @@ static void command_dispatch(void *arg)
 {
     u8 command = (u32)arg;
     struct usbpods_settings cfg;
+    if (command == 't') {
+        if (!ready || disconnecting) return;
+        command = (linked || connecting || searching || waiting_candidate_page) ? 'd' : 'c';
+    }
     switch (command) {
     case 'p':
         scan_only = 0;
