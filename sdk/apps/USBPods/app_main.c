@@ -48,17 +48,22 @@ void app_default_event_handler(struct sys_event *event)
             struct usbpods_settings cfg;
             usbpods_settings_get(&cfg);
             if (key->action == KEY_EVENT_CLICK) {
-                if (cfg.btn_mode == 1) usbpods_console_input('[');
-                else if (cfg.btn_mode == 3) usbpods_console_input('/');
+                switch (USBPODS_SHORT_BUTTON(cfg)) {
+                case USBPODS_SHORT_VOLUME_UP: usbpods_console_input('['); break;
+                case USBPODS_SHORT_PLAY_PAUSE: usbpods_console_input('/'); break;
+                case USBPODS_SHORT_DISCONNECT: usbpods_console_input('d'); break;
+                }
             } else if (key->action == KEY_EVENT_DOUBLE_CLICK) {
                 usbpods_console_input(cfg.slot ? '1' : '2');
             } else if (key->action == KEY_EVENT_LONG) {
-                struct usbpods_bt_snapshot bt;
-                usbpods_bt_get(&bt);
-                if (bt.media_open) {
-                    if (cfg.btn_mode == 1) usbpods_console_input(']');
-                } else {
-                    usbpods_console_input('p');
+                u8 action = USBPODS_LONG_BUTTON(cfg);
+                if (action == USBPODS_LONG_UPGRADE) {
+                    usbpods_console_input('U');
+                } else if (action != USBPODS_LONG_NONE) {
+                    struct usbpods_bt_snapshot bt;
+                    usbpods_bt_get(&bt);
+                    if (!bt.media_open) usbpods_console_input('p');
+                    else if (action == USBPODS_LONG_VOLUME_DOWN_OR_PAIR) usbpods_console_input(']');
                 }
             }
         }

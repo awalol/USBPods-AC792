@@ -21,10 +21,26 @@ enum usbpods_lhdc_rate {
     USBPODS_LHDC_RATE_256 = 1, USBPODS_LHDC_RATE_400, USBPODS_LHDC_RATE_500,
     USBPODS_LHDC_RATE_900, USBPODS_LHDC_RATE_1000,
 };
+enum usbpods_short_action {
+    USBPODS_SHORT_VOLUME_UP = 1,
+    USBPODS_SHORT_PLAY_PAUSE = 3,
+    USBPODS_SHORT_NONE = 4,
+    USBPODS_SHORT_DISCONNECT = 5,
+};
+enum usbpods_long_action {
+    USBPODS_LONG_PAIR_OFFLINE = 1,
+    USBPODS_LONG_VOLUME_DOWN_OR_PAIR = 2,
+    USBPODS_LONG_UPGRADE = 3,
+    USBPODS_LONG_NONE = 4,
+};
+#define USBPODS_CMD_SHORT_BUTTON 37
 #define USBPODS_CMD_LHDC_RATE 51
 #define USBPODS_CMD_LDAC_MODE 52
 #define USBPODS_CMD_LDAC_QUALITY 53
 #define USBPODS_CMD_LHDC_MODE 54
+#define USBPODS_CMD_LONG_BUTTON 55
+#define USBPODS_SHORT_BUTTON(cfg) ((cfg).btn_mode & 0x0f)
+#define USBPODS_LONG_BUTTON(cfg) ((cfg).btn_mode >> 4)
 #define USBPODS_LDAC_MODE(cfg) ((cfg).encoder_modes & 1u)
 #define USBPODS_LHDC_MODE(cfg) (((cfg).encoder_modes >> 1) & 1u)
 #define USBPODS_PCM_FORMAT(rate, bits) ((rate) | ((u32)(bits) << 20))

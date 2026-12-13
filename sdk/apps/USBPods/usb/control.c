@@ -109,7 +109,8 @@ u16 usbpods_control_get(u8 id, u8 *out, u16 capacity)
         data[10] = settings.connmode;
         data[11] = settings.usb_volume;
         put32(data + 12, audio.usb_format);
-        data[18] = settings.btn_mode;
+        data[17] = USBPODS_LONG_BUTTON(settings);
+        data[18] = USBPODS_SHORT_BUTTON(settings);
 #if USBPODS_LDAC_SOURCE
         data[19] = USBPODS_LDAC_MODE(settings);
         data[20] = settings.ldac_quality;
@@ -293,7 +294,8 @@ static int execute_command(const u8 *data)
     case USBPODS_CMD_LDAC_MODE: case USBPODS_CMD_LDAC_QUALITY:
 #endif
         return usbpods_bt_control(op, value, extra);
-    case 24: case 25: case 26: case 37: case 43: case 49:
+    case 24: case 25: case 26: case 43: case 49:
+    case USBPODS_CMD_SHORT_BUTTON: case USBPODS_CMD_LONG_BUTTON:
     {
         int result = usbpods_settings_option(op, value, extra);
         if (result == USBPODS_OK && op == 26) usbpods_audio_software_volume(value);

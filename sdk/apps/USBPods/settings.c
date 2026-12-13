@@ -5,7 +5,7 @@
 #include "usbpods.h"
 
 #define SETTINGS_MAGIC 0x55504253u
-#define SETTINGS_VERSION 5
+#define SETTINGS_VERSION 6
 
 /* Preserve the previously verified v1 slots and keys when adding options. */
 struct settings_v1 {
@@ -16,8 +16,9 @@ struct settings_v1 {
     u32 crc;
 };
 
-/* v5 packs the two FFT modes into v4's mode byte; CRC/VM size stay fixed. */
-_Static_assert(__builtin_offsetof(struct usbpods_settings, lhdc_rate) == 89 &&
+/* v6 stores short and long actions in the low and high nibbles of byte 88. */
+_Static_assert(__builtin_offsetof(struct usbpods_settings, btn_mode) == 88 &&
+               __builtin_offsetof(struct usbpods_settings, lhdc_rate) == 89 &&
                __builtin_offsetof(struct usbpods_settings, encoder_modes) == 90 &&
                __builtin_offsetof(struct usbpods_settings, ldac_quality) == 91 &&
                __builtin_offsetof(struct usbpods_settings, crc) == 92 &&
@@ -42,6 +43,26 @@ static u32 settings_crc(const void *data, unsigned int size)
     return ~crc;
 }
 
+static int short_action_valid(u8 action)
+{
+    return action == USBPODS_SHORT_VOLUME_UP || action == USBPODS_SHORT_PLAY_PAUSE ||
+           action == USBPODS_SHORT_NONE || action == USBPODS_SHORT_DISCONNECT;
+}
+
+static int long_action_valid(u8 action)
+{
+    return action >= USBPODS_LONG_PAIR_OFFLINE && action <= USBPODS_LONG_NONE;
+}
+
+static int buttons_valid(void)
+{
+    if (settings.version < 6) {
+        return settings.btn_mode == 1 || settings.btn_mode == 3 || settings.btn_mode == 4;
+    }
+    return short_action_valid(USBPODS_SHORT_BUTTON(settings)) &&
+           long_action_valid(USBPODS_LONG_BUTTON(settings));
+}
+
 static void settings_defaults(void)
 {
     memset(&settings, 0, sizeof(settings));
@@ -50,7 +71,7 @@ static void settings_defaults(void)
     settings.boot_connect = 1;
     settings.connmode = 1;
     settings.usb_volume = 100;
-    settings.btn_mode = 3;
+    settings.btn_mode = (USBPODS_LONG_PAIR_OFFLINE << 4) | USBPODS_SHORT_PLAY_PAUSE;
     settings.lhdc_rate = USBPODS_LHDC_RATE_400;
 #if USBPODS_LDAC_SOURCE && USBPODS_LDAC_HW_FFT
     settings.encoder_modes |= 1;
@@ -91,17 +112,16 @@ void usbpods_settings_init(void)
         }
     }
     if (len != sizeof(settings) || settings.magic != SETTINGS_MAGIC ||
-        (settings.version != SETTINGS_VERSION && settings.version != 2 &&
-         settings.version != 3 && settings.version != 4) ||
+        settings.version < 2 || settings.version > SETTINGS_VERSION ||
         settings.slot >= USBPODS_SLOT_COUNT || settings.boot_connect > 1 ||
         settings.preferred_codec > USBPODS_CODEC_LHDC || (settings.codec_dis & ~0x3c) ||
         (settings.connmode != 1 && settings.connmode != 3) || settings.usb_volume > 100 ||
-        (settings.btn_mode != 1 && settings.btn_mode != 3 && settings.btn_mode != 4) ||
+        !buttons_valid() ||
         (settings.version >= 3 &&
          (settings.lhdc_rate < USBPODS_LHDC_RATE_256 || settings.lhdc_rate > USBPODS_LHDC_RATE_1000)) ||
         (settings.version >= 4 && settings.ldac_quality > 2) ||
         (settings.version == 4 && settings.encoder_modes > 1) ||
-        (settings.version == SETTINGS_VERSION && (settings.encoder_modes & ~3u)) ||
+        (settings.version >= 5 && (settings.encoder_modes & ~3u)) ||
         settings.crc != settings_crc(&settings, offsetof(struct usbpods_settings, crc))) {
         settings_defaults();
         revision++;
@@ -114,8 +134,11 @@ void usbpods_settings_init(void)
 #endif
         }
 #if USBPODS_LHDC_HW_FFT
-        settings.encoder_modes |= 2;
+        if (settings.version < 5) settings.encoder_modes |= 2;
 #endif
+        u8 long_action = settings.btn_mode == USBPODS_SHORT_VOLUME_UP
+                         ? USBPODS_LONG_VOLUME_DOWN_OR_PAIR : USBPODS_LONG_PAIR_OFFLINE;
+        settings.btn_mode |= long_action << 4;
         settings.version = SETTINGS_VERSION;
         settings.crc = settings_crc(&settings, offsetof(struct usbpods_settings, crc));
         revision++;
@@ -140,6 +163,21 @@ void usbpods_settings_init(void)
 
 int usbpods_settings_option(u8 command, u8 value, u8 extra)
 {
+    if (command == USBPODS_CMD_SHORT_BUTTON || command == USBPODS_CMD_LONG_BUTTON) {
+        int is_long = command == USBPODS_CMD_LONG_BUTTON;
+        if (!(is_long ? long_action_valid(value) : short_action_valid(value))) {
+            return USBPODS_UNSUPPORTED;
+        }
+        spin_lock(&settings_lock);
+        u8 modes = is_long ? (value << 4) | USBPODS_SHORT_BUTTON(settings)
+                           : (settings.btn_mode & 0xf0) | value;
+        if (settings.btn_mode != modes) {
+            settings.btn_mode = modes;
+            revision++;
+        }
+        spin_unlock(&settings_lock);
+        return USBPODS_OK;
+    }
     if (command == USBPODS_CMD_LDAC_MODE || command == USBPODS_CMD_LHDC_MODE) {
         if (value > 1) return USBPODS_INVALID;
         if (command == USBPODS_CMD_LDAC_MODE) {
@@ -185,9 +223,6 @@ int usbpods_settings_option(u8 command, u8 value, u8 extra)
     } else if (command == 26) {
         if (value > 100) return USBPODS_INVALID;
         field = &settings.usb_volume;
-    } else if (command == 37) {
-        if (value != 1 && value != 3 && value != 4) return USBPODS_UNSUPPORTED;
-        field = &settings.btn_mode;
     } else if (command == 43) {
         if (value & ~0x3c) return USBPODS_INVALID; /* SBC cannot be disabled. */
         field = &settings.codec_dis;
