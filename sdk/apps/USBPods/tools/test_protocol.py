@@ -53,7 +53,10 @@ typedef int OS_MUTEX;
 #define ADC_PMU_CH_VTEMP 0x20003
 struct usb_ctrlrequest {u8 bRequestType,bRequest;u16 wValue,wIndex,wLength;};
 struct usb_device_t {u8 setup[768];u8 bsetup_phase;};
-struct sys_event;
+enum { SYS_BT_EVENT, SYS_DEVICE_EVENT, SYS_KEY_EVENT, DEVICE_EVENT_FROM_UAC,
+       KEY_POWER, KEY_EVENT_CLICK, KEY_EVENT_DOUBLE_CLICK, KEY_EVENT_LONG, KEY_EVENT_HOLD };
+struct key_event { u8 value, action; };
+struct sys_event { int type, from; void *payload; };
 int syscfg_read(int,void *,int);
 int syscfg_write(int,const void *,int);
 int os_mutex_create(OS_MUTEX *);
@@ -113,6 +116,17 @@ int syscfg_write(int id,const void *in,int len){
     assert(len<=sizeof(vm));memcpy(vm,in,len);vm_size=len;return len;
 }
 void usbpods_bt_get(struct usbpods_bt_snapshot *out){*out=peer;}
+void usbpods_bt_event(struct sys_event *event){assert(0);}
+void usbpods_usb_event(void *event){assert(0);}
+static u8 dispatched;
+void usbpods_console_input(u8 key){assert(!dispatched);dispatched=key;}
+static void press(u8 action,u8 expected){
+    struct key_event key={KEY_POWER,action};
+    struct sys_event event={SYS_KEY_EVENT,0,&key};
+    dispatched=0;
+    app_default_event_handler(&event);
+    assert(dispatched==expected);
+}
 void uac_speaker_stream_get_rx_diagnostics(struct usbpods_uac_rx_diagnostics *out){
     *out=(struct usbpods_uac_rx_diagnostics){.magic=0x58524155};
 }
@@ -177,7 +191,8 @@ int main(int argc,char **argv){
     usbpods_settings_init();
     struct usbpods_settings cfg;
     usbpods_settings_get(&cfg);
-    assert(cfg.version==5&&cfg.slot==1&&cfg.usb_volume==100&&cfg.connmode==1&&cfg.lhdc_rate==USBPODS_LHDC_RATE_400);
+    assert(cfg.version==6&&cfg.slot==1&&cfg.usb_volume==100&&cfg.connmode==1&&cfg.lhdc_rate==USBPODS_LHDC_RATE_400);
+    press(KEY_EVENT_CLICK,'/');press(KEY_EVENT_LONG,'p');
     assert(USBPODS_LDAC_MODE(cfg)==1&&USBPODS_LHDC_MODE(cfg)==1);
     assert(!memcmp(cfg.slots[1].addr,old.slots[1].addr,6));
     assert(!strcmp(cfg.slots[1].name,"MOONDROP EDGE 2"));
@@ -190,16 +205,17 @@ int main(int argc,char **argv){
     old2.crc=crc(&old2,offsetof(struct settings_v2,crc));
     memcpy(vm,&old2,sizeof(old2));vm_size=sizeof(old2);
     usbpods_settings_init();usbpods_settings_get(&cfg);
-    assert(cfg.version==5&&cfg.slot==1&&cfg.boot_connect==1&&cfg.preferred_codec==5&&cfg.codec_dis==8&&
-           cfg.connmode==3&&cfg.usb_volume==77&&cfg.btn_mode==4&&cfg.lhdc_rate==USBPODS_LHDC_RATE_400);
+    assert(cfg.version==6&&cfg.slot==1&&cfg.boot_connect==1&&cfg.preferred_codec==5&&cfg.codec_dis==8&&
+           cfg.connmode==3&&cfg.usb_volume==77&&USBPODS_SHORT_BUTTON(cfg)==4&&cfg.lhdc_rate==USBPODS_LHDC_RATE_400);
+    press(KEY_EVENT_CLICK,0);press(KEY_EVENT_LONG,'p');
     assert(USBPODS_LDAC_MODE(cfg)==1);
     assert(!memcmp(cfg.slots,old.slots,sizeof(cfg.slots)));
     /* v3 reserved bytes are not options; preserve its LHDC setting and keys. */
-    cfg.version=3;cfg.lhdc_rate=5;cfg.encoder_modes=cfg.ldac_quality=255;
+    cfg.version=3;cfg.btn_mode=4;cfg.lhdc_rate=5;cfg.encoder_modes=cfg.ldac_quality=255;
     cfg.crc=crc(&cfg,offsetof(struct usbpods_settings,crc));
     memcpy(vm,&cfg,sizeof(cfg));vm_size=sizeof(cfg);
     usbpods_settings_init();usbpods_settings_get(&cfg);
-    assert(cfg.version==5&&cfg.lhdc_rate==5&&USBPODS_LDAC_MODE(cfg)==1&&USBPODS_LHDC_MODE(cfg)==1&&!cfg.ldac_quality);
+    assert(cfg.version==6&&cfg.lhdc_rate==5&&USBPODS_LDAC_MODE(cfg)==1&&USBPODS_LHDC_MODE(cfg)==1&&!cfg.ldac_quality);
     assert(!memcmp(cfg.slots,old.slots,sizeof(cfg.slots)));
     assert(usbpods_settings_option(USBPODS_CMD_LHDC_RATE,1,0)==USBPODS_OK);
     assert(usbpods_settings_option(USBPODS_CMD_LDAC_MODE,2,0)==USBPODS_INVALID);
@@ -357,6 +373,34 @@ int main(int argc,char **argv){
 
     char path[1024];int ids[]={3,4,5,6,8,12,13};
     for(int i=0;i<7;i++){snprintf(path,sizeof(path),"%s/report-%d.bin",argv[1],ids[i]);save_fixture(path,ids[i]);}
+    usbpods_settings_get(&cfg);
+    cfg.version=5;cfg.btn_mode=1;cfg.encoder_modes=0;
+    cfg.crc=crc(&cfg,offsetof(struct usbpods_settings,crc));
+    memcpy(vm,&cfg,sizeof(cfg));
+    usbpods_settings_init();usbpods_settings_get(&cfg);
+    assert(cfg.version==6&&!cfg.encoder_modes&&!memcmp(cfg.slots,old.slots,sizeof(cfg.slots)));
+    peer.media_open=1;
+    press(KEY_EVENT_CLICK,'[');press(KEY_EVENT_LONG,']');
+    peer.media_open=0;press(KEY_EVENT_LONG,'p');
+    usbpods_control_reset();
+    u8 buttons[][8]={{37,5},{55,3}};
+    for(int index=0;index<2;index++){
+        assert(usbpods_control_set(2,buttons[index],8)==USBPODS_PENDING);
+        usbpods_control_tick();get_ack(buf);assert(buf[1]==USBPODS_OK);
+        assert(usbpods_control_get(3,buf,sizeof(buf))==40);
+        assert(buf[18]==5&&buf[17]==(index?3:2));
+    }
+    assert(usbpods_settings_option(37,2,0)==USBPODS_UNSUPPORTED);
+    assert(usbpods_settings_option(55,0,0)==USBPODS_UNSUPPORTED);
+    assert(usbpods_settings_option(55,5,0)==USBPODS_UNSUPPORTED);
+    assert(!usbpods_settings_flush());usbpods_settings_init();
+    press(KEY_EVENT_LONG,'U');press(KEY_EVENT_HOLD,0);
+    peer.media_open=1;
+    press(KEY_EVENT_LONG,'U');press(KEY_EVENT_CLICK,'d');press(KEY_EVENT_DOUBLE_CLICK,'1');
+    assert(usbpods_settings_option(37,4,0)==USBPODS_OK);
+    press(KEY_EVENT_CLICK,0);press(KEY_EVENT_LONG,'U');
+    assert(usbpods_settings_option(55,4,0)==USBPODS_OK);
+    peer.media_open=0;press(KEY_EVENT_LONG,0);
     usbpods_codec_clear();usbpods_codec_get(&live);assert(!live.codec&&!live.rate&&live.generation>g);
     puts("PASS: v1/v2/v3 migration, persisted codec/LDAC/LHDC modes/bitrate options/CRC/failure retry, final SBC state, "
          "wire reports/MAC/short GET, bounded IRQ queue/replay/reset, unsupported commands, "
@@ -374,7 +418,9 @@ with tempfile.TemporaryDirectory(prefix="usbpods-protocol-") as directory:
         path.write_text(preamble + header + source)
         paths.append(str(path))
     stubs = directory / "stubs.c"
-    stubs.write_text(preamble + header + tests)
+    main = (app / "app_main.c").read_text()
+    handler = main[main.index("void app_default_event_handler"):main.index("void app_main(")]
+    stubs.write_text(preamble + header + handler + tests)
     exe = directory / "test.exe"
     subprocess.run([compiler, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
                     "-Wno-unused-parameter", "-Wno-sign-compare", "-I",

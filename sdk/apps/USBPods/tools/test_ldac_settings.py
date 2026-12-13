@@ -58,7 +58,7 @@ int main(void) {
     assert(USBPODS_LHDC_MODE(settings)==USBPODS_LHDC_HW_FFT);
     struct usbpods_settings saved=settings;
     saved.version=4; /* Previous firmware stores only LDAC in the mode byte. */
-    saved.encoder_modes=1;saved.ldac_quality=2;saved.lhdc_rate=5;
+    saved.btn_mode=3;saved.encoder_modes=1;saved.ldac_quality=2;saved.lhdc_rate=5;
     saved.preferred_codec=3;saved.usb_volume=77;
     memcpy(saved.slots[0].addr,"\1\2\3\4\5\6",6);
     strcpy(saved.slots[0].name,"preserved headset");
@@ -67,12 +67,12 @@ int main(void) {
     usbpods_settings_init();
     struct usbpods_settings readback;
     usbpods_settings_get(&readback);
-    assert(readback.version==5&&USBPODS_LDAC_MODE(readback)==USBPODS_LDAC_HW_FFT);
+    assert(readback.version==6&&USBPODS_LDAC_MODE(readback)==USBPODS_LDAC_HW_FFT);
     assert(USBPODS_LHDC_MODE(readback)==USBPODS_LHDC_HW_FFT);
     assert(readback.ldac_quality==2&&readback.lhdc_rate==5&&readback.preferred_codec==3);
     assert(readback.usb_volume==77&&!memcmp(readback.slots,saved.slots,sizeof(saved.slots)));
     assert(!usbpods_settings_flush());
-    assert(writes==1); /* v4 -> v5 migration is saved in both builds. */
+    assert(writes==1);
     memcpy(&readback,vm,sizeof(readback));
     assert(readback.crc==settings_crc(&readback,offsetof(struct usbpods_settings,crc)));
     int result=usbpods_settings_option(USBPODS_CMD_LDAC_MODE,1,0);
