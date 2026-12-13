@@ -8,6 +8,7 @@
 
 ## USBPods AC7925BE
 
+- [PC09 短按和长按独立设置](2026-12-13-ac7925be-pc09-actions.md)：按键动作、v6 设置迁移、网页兼容及主机验证。
 - [LDAC Source 软件编码与 WL83 FFT 模式](2026-12-11-ac7925be-ldac-source.md)：记录 AOSP 编码迁入、杰理解码库参考、可切换优化后端、静音浮点异常修复、构建与板端验证。
 - [LDAC 码率参数与 LHDC 手动 FFT 模式](2026-12-11-ac7925be-codec-mode-controls.md)：上述 LDAC 报告的跟进，记录码率参数界面、LHDC 软件／硬件选择、v5 模式位兼容及控制读回验证。
 - [编码模式与码率设置合并显示](2026-12-11-ac7925be-codec-settings-display.md)：编码模式控制报告的界面跟进，记录按实际编码或离线偏好显示设置分组，以及主机渲染与命令分发验证。
