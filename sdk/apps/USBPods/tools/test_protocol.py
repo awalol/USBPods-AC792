@@ -394,9 +394,9 @@ int main(int argc,char **argv){
     assert(usbpods_settings_option(55,0,0)==USBPODS_UNSUPPORTED);
     assert(usbpods_settings_option(55,5,0)==USBPODS_UNSUPPORTED);
     assert(!usbpods_settings_flush());usbpods_settings_init();
-    press(KEY_EVENT_LONG,'U');press(KEY_EVENT_HOLD,0);
+    press(KEY_EVENT_LONG,'U');press(KEY_EVENT_HOLD,0);press(KEY_EVENT_CLICK,'t');
     peer.media_open=1;
-    press(KEY_EVENT_LONG,'U');press(KEY_EVENT_CLICK,'d');press(KEY_EVENT_DOUBLE_CLICK,'1');
+    press(KEY_EVENT_LONG,'U');press(KEY_EVENT_CLICK,'t');press(KEY_EVENT_DOUBLE_CLICK,'1');
     assert(usbpods_settings_option(37,4,0)==USBPODS_OK);
     press(KEY_EVENT_CLICK,0);press(KEY_EVENT_LONG,'U');
     assert(usbpods_settings_option(55,4,0)==USBPODS_OK);

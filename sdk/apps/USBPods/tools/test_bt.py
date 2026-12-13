@@ -693,6 +693,26 @@ int main(void) {
     test_ldac_reconnect();
 #endif
     test_disconnect_dispatch();
+    native_acl = native_avdtp = 0;
+    native_channels = 0;
+    retry_enabled = next_action = 0;
+    after_disconnect();
+    memcpy(cfg.slots[cfg.slot].addr, test_addr, 6);
+    previous_dials = dial_requests;
+    command_dispatch((void *)(uintptr_t)'t');
+    assert(connecting && dial_requests == previous_dials + 1);
+    command_dispatch((void *)(uintptr_t)'t');
+    assert(disconnecting && !retry_enabled && !next_action);
+    command_dispatch((void *)(uintptr_t)'t');
+    assert(disconnecting && !next_action && dial_requests == previous_dials + 1);
+    disconnect_result_poll();
+    after_disconnect();
+    native_acl = linked = 1;
+    memcpy(peer, test_addr, 6);
+    int previous_disconnects = addressed_disconnects;
+    command_dispatch((void *)(uintptr_t)'t');
+    assert(disconnecting && !next_action && addressed_disconnects == previous_disconnects + 1);
+    assert(!memcmp(cfg.slots[cfg.slot].addr, test_addr, 6));
     puts("PASS: emitter page after inquiry, addressed AVDTP on encrypted ACL, "
          "Source role, pending-channel guard, bounded and manual retry, "
          "Source media readiness, save/START deduplication and addressed disconnect");
