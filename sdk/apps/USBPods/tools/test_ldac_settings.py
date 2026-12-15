@@ -69,7 +69,7 @@ int main(void) {
     usbpods_settings_init();
     struct usbpods_settings readback;
     usbpods_settings_get(&readback);
-    assert(readback.version==6&&USBPODS_LDAC_MODE(readback)==USBPODS_LDAC_HW_FFT);
+    assert(readback.version==7&&USBPODS_LDAC_MODE(readback)==USBPODS_LDAC_HW_FFT);
     assert(USBPODS_LHDC_MODE(readback)==USBPODS_LHDC_HW_FFT);
     assert(readback.ldac_quality==2&&readback.lhdc_rate==5&&readback.preferred_codec==3);
     assert(readback.usb_volume==77&&!memcmp(readback.slots,saved.slots,sizeof(saved.slots)));

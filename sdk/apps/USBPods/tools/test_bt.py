@@ -80,6 +80,7 @@ static int gpio_set_pull_down(int, int);
 static int gpio_set_die(int, int);
 static int gpio_direction_output(int, int);
 static void bt_max_pwr_set(int, int, int, int);
+static void bredr_set_fix_pwr(u8);
 static void bt_set_user_ctrl_conn_num(u8);
 static void set_bt_data_rate_acl_3mbs_mode(u8);
 static void bt_set_page_timeout_value(u16);
@@ -240,9 +241,11 @@ void usbpods_codec_negotiated_ldac(u32 format, u32 bitrate) {
     ldac_negotiations++;
 }
 #endif
-#if USBPODS_LHDC_SOURCE || USBPODS_LDAC_SOURCE
 int usbpods_settings_option(u8 op, u8 value, u8 extra) {
-    if (op == USBPODS_CMD_LHDC_RATE) {
+    if (op == USBPODS_CMD_TX_POWER) {
+        if (value > USBPODS_TX_POWER_MAX && value != USBPODS_TX_POWER_AUTO) return USBPODS_INVALID;
+        cfg.encoder_modes = (cfg.encoder_modes & 3) | ((value + 1) << 4);
+    } else if (op == USBPODS_CMD_LHDC_RATE) {
         if (value < USBPODS_LHDC_RATE_256 || value > USBPODS_LHDC_RATE_1000) return USBPODS_INVALID;
         cfg.lhdc_rate = value;
     } else if (op == USBPODS_CMD_LDAC_MODE) {
@@ -259,7 +262,6 @@ int usbpods_settings_option(u8 op, u8 value, u8 extra) {
     }
     return USBPODS_OK;
 }
-#endif
 int usbpods_codec_negotiated(void *param) { return 0; }
 u32 usbpods_audio_preferred_format(void) { return preferred_format; }
 void usbpods_codec_log(const char *name) {}
@@ -305,7 +307,9 @@ static int gpio_set_pull_up(int pin, int v) { return 0; }
 static int gpio_set_pull_down(int pin, int v) { return 0; }
 static int gpio_set_die(int pin, int v) { return 0; }
 static int gpio_direction_output(int pin, int v) { return 0; }
-static void bt_max_pwr_set(int a, int b, int c, int d) {}
+static int power_calls, last_power;
+static void bredr_set_fix_pwr(u8 level) { power_calls++; last_power = level; }
+static void bt_max_pwr_set(int a, int b, int c, int d) { assert(a==10 && b==6 && c==6 && d==10); }
 static void bt_set_user_ctrl_conn_num(u8 n) {}
 static void set_bt_data_rate_acl_3mbs_mode(u8 n) {}
 static void bt_set_page_timeout_value(u16 ms) {}
@@ -537,8 +541,19 @@ static void test_disconnect_dispatch(void) {
 int main(void) {
     test_pump_dispatch();
     cfg.boot_connect = 1;
+    cfg.encoder_modes = 0x60;
     assert(usbpods_bt_init() == 0);
+    assert(usbpods_bt_control(USBPODS_CMD_TX_POWER, 0, 0) == USBPODS_NOT_READY);
+    assert(power_calls == 0);
     emit(BT_EVENT_FROM_CON, BT_STATUS_INIT_OK, 0);
+    assert(power_calls == 1 && last_power == 5);
+    assert(usbpods_bt_control(USBPODS_CMD_TX_POWER, 11, 0) == USBPODS_INVALID);
+    assert(usbpods_bt_control(USBPODS_CMD_TX_POWER, 5, 0) == USBPODS_OK);
+    assert(power_calls == 1);
+    assert(usbpods_bt_control(USBPODS_CMD_TX_POWER, 0, 0) == USBPODS_OK);
+    assert(power_calls == 2 && last_power == 0);
+    assert(usbpods_bt_control(USBPODS_CMD_TX_POWER, 255, 0) == USBPODS_OK);
+    assert(power_calls == 3 && last_power == 255);
     assert(ready && native_emitter && searching && inquiry_cb);
     tick_dispatch(NULL);
     assert(led_on);
