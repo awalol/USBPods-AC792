@@ -205,10 +205,20 @@ static u8 headset_battery_percent(void)
     return level <= 9 ? (level + 1) * 10 : 0xff;
 }
 
+static int rf_switch_output(void)
+{
+    /* This board routes the switch to PA14. Read the driven output latch,
+     * since gpio_read() samples IN and is documented for digital input mode. */
+    _Static_assert(TCFG_RF_SWITCH_IO / IO_GROUP_NUM == 0, "RF switch must use port A");
+    u32 mask = BIT(TCFG_RF_SWITCH_IO % IO_GROUP_NUM);
+    if (JL_PORTA->DIR & mask) return -1;
+    return !!(JL_PORTA->OUT & mask);
+}
+
 static void publish_snapshot(void)
 {
     u8 battery = headset_battery_percent();
-    int level = gpio_read(TCFG_RF_SWITCH_IO);
+    int level = rf_switch_output();
     spin_lock(&snapshot_lock);
     snapshot.ready = ready;
     snapshot.rf_switch = level == TCFG_RF_SWITCH_EXTERNAL ? 1 :
@@ -270,7 +280,7 @@ static int apply_rf_switch(u8 internal)
 {
     int level = internal ? TCFG_RF_SWITCH_INTERNAL : TCFG_RF_SWITCH_EXTERNAL;
     if (gpio_direction_output(TCFG_RF_SWITCH_IO, level) ||
-        gpio_read(TCFG_RF_SWITCH_IO) != level) {
+        rf_switch_output() != level) {
         return USBPODS_FAILED;
     }
     return USBPODS_OK;
