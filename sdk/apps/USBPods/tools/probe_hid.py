@@ -142,21 +142,32 @@ def send_command(handle, values):
         raise c.WinError(c.get_last_error())
     return token
 
+def edge2_report(handle, length, report_id):
+    for attempt in range(3):
+        try:
+            return get_report(handle, length, report_id)
+        except OSError as error:
+            if error.winerror != 31 or attempt == 2:
+                raise
+            time.sleep(0.1)
+
+
 def read_edge2(handle, length, action):
     report_id = 14 if action == 0 else 15
     started = time.monotonic()
     token = send_command(handle, [56, action, 0])
     result = {"report": report_id, "action": action, "token": token}
     while time.monotonic() - started < (15 if action == 0 else 25):
-        time.sleep(0.05)
-        detail = get_report(handle, length, 13)
-        if detail[2] != 56 or int.from_bytes(detail[40:42], "little") != token or detail[1] == 1:
+        time.sleep(0.1)
+        raw = edge2_report(handle, length, report_id)
+        if int.from_bytes(raw[2:4], "little") != token:
+            detail = edge2_report(handle, length, 13)
+            if (detail[2] == 56 and int.from_bytes(detail[40:42], "little") == token
+                    and detail[1] not in (0, 1)):
+                result["command_error"] = detail[1]
+                break
             continue
-        if detail[1]:
-            result["command_error"] = detail[1]
-            break
-        raw = get_report(handle, length, report_id)
-        if int.from_bytes(raw[2:4], "little") != token or raw[35 if action == 0 else 10] != action:
+        if raw[35 if action == 0 else 10] != action:
             raise RuntimeError("EDGE 2 request replaced during readback")
         if raw[1] == 1:
             continue
@@ -249,22 +260,28 @@ else:
         assert caps[0]==1 and caps[2]==3 and caps[5]&15==0
         print(json.dumps({"device":path,"feature_report_max":length,"version":version[2:].split(b"\0")[0].decode(),
                           "platform":caps[2],"caps":list(caps[4:7])}))
-        # Read every implemented report, including transfers larger than EP0.
-        for report_id in sizes: get_report(handle,length,report_id)
+        if args.edge2_read:
+            status = edge2_report(handle, length, 3)
+            if status[31] != 2:
+                raise SystemExit("EDGE 2 control is not ready")
+            sizes.update({14: 36, 15: 147})
+            status_ok = read_edge2(handle, length, 0)
+            if not status[38]:
+                raise SystemExit("This firmware does not support EDGE 2 tuning")
+            eq_ok = read_edge2(handle, length, 8)
+            if not status_ok or not eq_ok:
+                raise SystemExit("EDGE 2 readback incomplete")
+            if not args.watch and not args.tone:
+                raise SystemExit(0)
+        else:
+            # Exercise all baseline reports, including transfers larger than EP0.
+            for report_id in sizes:
+                get_report(handle, length, report_id)
         saved_slots=get_report(handle,length,5)
         print(json.dumps({"slots":[{"slot":i+1,"valid":bool(saved_slots[1+i*39]),
                                    "address":":".join(f"{x:02x}" for x in saved_slots[2+i*39:8+i*39]),
                                    "name":saved_slots[8+i*39:40+i*39].split(b"\0")[0].decode("utf-8",errors="replace")}
                                   for i in range(2)]}))
-        if args.edge2_read:
-            status = get_report(handle, length, 3)
-            if status[31] != 2:
-                raise SystemExit("EDGE 2 control is not ready")
-            sizes.update({14: 36, 15: 147})
-            status_ok = read_edge2(handle, length, 0)
-            eq_ok = read_edge2(handle, length, 8) if status[38] else False
-            if not status_ok or not eq_ok:
-                raise SystemExit("EDGE 2 readback incomplete")
         if args.command:
             print(json.dumps({"submitted_command":args.command,"token":send_command(handle,args.command)}))
             time.sleep(.15)
