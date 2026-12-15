@@ -211,7 +211,9 @@ static void test_tuning(void) {
 }
 static void test_edge2(void) {
     u8 buf[40], cmd[8] = {56,0,0,0,0,0,0x34,0x12};
-    u8 opened[] = {0x80,14,0,6,5,4,3,2,1,0,0,1,0x23,1,100,0};
+    /* WL83 utils.c.o copies native bytes into RFCOMM events. */
+    u8 opened[] = {0x80,14,0,1,2,3,4,5,6,0,0,1,0x23,1,100,0};
+    u8 closed[] = {0x81,8,0x23,1,1,2,3,4,5,6};
     usbpods_control_reset();
     peer.linked = peer.encrypted = peer.media_open = 1;
     memcpy(peer.addr, "\1\2\3\4\5\6", 6);
@@ -266,6 +268,30 @@ static void test_edge2(void) {
     rfcomm_handler(4,0x55,opened,sizeof(opened)); /* stale open */
     usbpods_edge2_report(buf);
     assert(buf[1] == USBPODS_NOT_READY && closes == 2);
+    peer.media_open = 1;
+    assert(usbpods_edge2_control(0,0,6) == USBPODS_OK && opens == 3);
+    memcpy(opened+3, "\6\5\4\3\2\1", 6);
+    rfcomm_handler(4,0x55,opened,sizeof(opened));
+    assert(closes == 3); /* wire-order impostor cannot satisfy the pending open */
+    memcpy(opened+3, peer.addr, 6);
+    rfcomm_handler(4,0x55,opened,sizeof(opened));
+    closed[4] = 9;
+    rfcomm_handler(4,0x55,closed,sizeof(closed));
+    reply(13,1,"\0\x46",2);
+    closed[4] = peer.addr[0];
+    rfcomm_handler(4,0x55,closed,sizeof(closed));
+    usbpods_edge2_report(buf);
+    assert(buf[1] == USBPODS_NOT_READY && closes == 3);
+    assert(usbpods_edge2_eq_start(USBPODS_EQ_READ,0,7,NULL) == USBPODS_OK && opens == 4);
+    rfcomm_handler(4,0x55,opened,sizeof(opened));
+    reply(5,1,"\1\0",2);
+    reply(5,2,"\0",1);
+    u8 tuning[USBPODS_EQ_REPORT_SIZE];
+    usbpods_edge2_eq_report(tuning);
+    assert(tuning[1] == USBPODS_OK && tuning[2] == 7 && tuning[11] == 1);
+    assert(!memcmp(tuning+4,"\6\5\4\3\2\1",6));
+    rfcomm_handler(4,0x55,closed,sizeof(closed));
+    peer.media_open = 0;
 }
 static u32 (*receive)(struct usb_device_t *, struct usb_ctrlrequest *);
 static u32 (*vendor)(struct usb_device_t *, struct usb_ctrlrequest *);
