@@ -7,6 +7,7 @@ assert.equal(temperatureDeviceId(await fixture(12)),"1234567889abcdef");
 assert.equal(s.slot,2);assert.equal(s.codec,1);assert.equal(s.uac,1);
 assert.equal(s.button,4);assert.equal(s.longButton,1);
 assert.equal(s.txPower,255);
+assert.equal(s.rfSwitch,0);
 assert.equal(s.usbRate,96000);assert.equal(s.usbBits,24);
 assert.equal(s.ldacMode,1);assert.equal(s.ldacQuality,2);
 assert.equal(s.ldacBackendMask,3);assert.equal(s.ldacActiveMode,0);

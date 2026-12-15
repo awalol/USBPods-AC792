@@ -350,6 +350,11 @@ void usbpods_audio_software_volume(u8 volume){assert(!irq);applied_volume=volume
 int usbpods_bt_control(u8 op,u8 value,u8 extra){
     assert(!irq);
     bt_calls++;
+    if (op == USBPODS_CMD_RF_SWITCH) {
+        int result = usbpods_settings_option(op,value,extra);
+        if (result == USBPODS_OK) peer.rf_switch = value + 1;
+        return result;
+    }
     if (op == USBPODS_CMD_LHDC_RATE || op == USBPODS_CMD_LHDC_MODE || op == USBPODS_CMD_LDAC_MODE ||
         op == USBPODS_CMD_LDAC_QUALITY || op == USBPODS_CMD_TX_POWER) return usbpods_settings_option(op,value,extra);
     if (replay_during_execution) {
@@ -401,7 +406,7 @@ int main(int argc,char **argv){
     usbpods_settings_init();
     struct usbpods_settings cfg;
     usbpods_settings_get(&cfg);
-    assert(cfg.version==7&&cfg.slot==1&&cfg.usb_volume==100&&cfg.connmode==1&&cfg.lhdc_rate==USBPODS_LHDC_RATE_400);
+    assert(cfg.version==8&&cfg.slot==1&&cfg.usb_volume==100&&cfg.connmode==1&&cfg.lhdc_rate==USBPODS_LHDC_RATE_400);
     press(KEY_EVENT_CLICK,'/');press(KEY_EVENT_LONG,'p');
     assert(USBPODS_LDAC_MODE(cfg)==1&&USBPODS_LHDC_MODE(cfg)==1);
     assert(!memcmp(cfg.slots[1].addr,old.slots[1].addr,6));
@@ -415,7 +420,7 @@ int main(int argc,char **argv){
     old2.crc=crc(&old2,offsetof(struct settings_v2,crc));
     memcpy(vm,&old2,sizeof(old2));vm_size=sizeof(old2);
     usbpods_settings_init();usbpods_settings_get(&cfg);
-    assert(cfg.version==7&&cfg.slot==1&&cfg.boot_connect==1&&cfg.preferred_codec==5&&cfg.codec_dis==8&&
+    assert(cfg.version==8&&cfg.slot==1&&cfg.boot_connect==1&&cfg.preferred_codec==5&&cfg.codec_dis==8&&
            cfg.connmode==3&&cfg.usb_volume==77&&USBPODS_SHORT_BUTTON(cfg)==4&&cfg.lhdc_rate==USBPODS_LHDC_RATE_400);
     press(KEY_EVENT_CLICK,0);press(KEY_EVENT_LONG,'p');
     assert(USBPODS_LDAC_MODE(cfg)==1);
@@ -425,7 +430,7 @@ int main(int argc,char **argv){
     cfg.crc=crc(&cfg,offsetof(struct usbpods_settings,crc));
     memcpy(vm,&cfg,sizeof(cfg));vm_size=sizeof(cfg);
     usbpods_settings_init();usbpods_settings_get(&cfg);
-    assert(cfg.version==7&&cfg.lhdc_rate==5&&USBPODS_LDAC_MODE(cfg)==1&&USBPODS_LHDC_MODE(cfg)==1&&!cfg.ldac_quality);
+    assert(cfg.version==8&&cfg.lhdc_rate==5&&USBPODS_LDAC_MODE(cfg)==1&&USBPODS_LHDC_MODE(cfg)==1&&!cfg.ldac_quality);
     assert(!memcmp(cfg.slots,old.slots,sizeof(cfg.slots)));
     assert(usbpods_settings_option(USBPODS_CMD_LHDC_RATE,1,0)==USBPODS_OK);
     assert(usbpods_settings_option(USBPODS_CMD_LDAC_MODE,2,0)==USBPODS_INVALID);
@@ -462,6 +467,7 @@ int main(int argc,char **argv){
     sbc.allocation=2;assert(usbpods_codec_negotiated(&sbc)<0);usbpods_codec_get(&live);assert(!live.codec&&!live.rate);
     sbc.allocation=0;sbc.frequency=3;assert(!usbpods_codec_negotiated(&sbc));
     peer.ready=peer.linked=peer.media_open=1;peer.channels=0x2004;
+    peer.rf_switch=1;
     peer.battery_percent=0xff;
     memcpy(peer.addr,old.slots[1].addr,6);strcpy(peer.name,old.slots[1].name);
     peer.scan_count=1;peer.scan[0].rssi=-25;
@@ -596,7 +602,7 @@ int main(int argc,char **argv){
     cfg.crc=crc(&cfg,offsetof(struct usbpods_settings,crc));
     memcpy(vm,&cfg,sizeof(cfg));
     usbpods_settings_init();usbpods_settings_get(&cfg);
-    assert(cfg.version==7 && cfg.btn_mode==0x45 && usbpods_tx_power(&cfg)==255);
+    assert(cfg.version==8 && cfg.btn_mode==0x45 && usbpods_tx_power(&cfg)==255);
     assert(!memcmp(cfg.slots,old.slots,sizeof(cfg.slots)));
     const u8 levels[]={0,10,7,255};
     for (unsigned i=0; i<sizeof(levels); i++) {
@@ -615,11 +621,35 @@ int main(int argc,char **argv){
         usbpods_settings_revisions(&current,&saved);assert(current==saved);
         assert(usbpods_settings_option(USBPODS_CMD_LDAC_MODE,1,0)==USBPODS_OK);
     }
+    /* A v7 fixed-power record migrates with the default external antenna. */
+    cfg.version=7;cfg.encoder_modes=0xb3;
+    cfg.crc=crc(&cfg,offsetof(struct usbpods_settings,crc));
+    memcpy(vm,&cfg,sizeof(cfg));
+    usbpods_settings_init();usbpods_settings_get(&cfg);
+    assert(cfg.version==8 && usbpods_tx_power(&cfg)==10 && !USBPODS_RF_SWITCH(cfg));
+    assert(cfg.btn_mode==0x45 && !memcmp(cfg.slots,old.slots,sizeof(cfg.slots)));
+    for (unsigned antenna=0; antenna<2; antenna++) {
+        u8 antenna_cmd[8]={USBPODS_CMD_RF_SWITCH,antenna,0,0,0,0,90+antenna};
+        irq=1;assert(usbpods_control_set(2,antenna_cmd,8)==USBPODS_PENDING);irq=0;
+        usbpods_control_tick();get_ack(buf);assert(buf[1]==USBPODS_OK);
+        assert(usbpods_control_get(3,buf,sizeof(buf))==40 && buf[4]==antenna+1);
+        assert(usbpods_settings_option(USBPODS_CMD_TX_POWER,3,0)==USBPODS_OK);
+        assert(usbpods_settings_option(USBPODS_CMD_LDAC_MODE,0,0)==USBPODS_OK);
+        assert(!usbpods_settings_flush());
+        usbpods_settings_init();usbpods_settings_get(&cfg);
+        assert(USBPODS_RF_SWITCH(cfg)==antenna && usbpods_tx_power(&cfg)==3);
+        assert(!USBPODS_LDAC_MODE(cfg) && USBPODS_LHDC_MODE(cfg) && cfg.btn_mode==0x45);
+        usbpods_settings_revisions(&current,&saved);assert(current==saved);
+        assert(usbpods_settings_option(USBPODS_CMD_RF_SWITCH,antenna,0)==USBPODS_OK);
+        assert(usbpods_settings_option(USBPODS_CMD_RF_SWITCH,2,0)==USBPODS_INVALID);
+        usbpods_settings_revisions(&current,&saved);assert(current==saved);
+        assert(usbpods_settings_option(USBPODS_CMD_LDAC_MODE,1,0)==USBPODS_OK);
+    }
     cfg.version=5;cfg.btn_mode=1;cfg.encoder_modes=0;
     cfg.crc=crc(&cfg,offsetof(struct usbpods_settings,crc));
     memcpy(vm,&cfg,sizeof(cfg));
     usbpods_settings_init();usbpods_settings_get(&cfg);
-    assert(cfg.version==7&&!cfg.encoder_modes&&!memcmp(cfg.slots,old.slots,sizeof(cfg.slots)));
+    assert(cfg.version==8&&!cfg.encoder_modes&&!memcmp(cfg.slots,old.slots,sizeof(cfg.slots)));
     peer.media_open=1;
     press(KEY_EVENT_CLICK,'[');press(KEY_EVENT_LONG,']');
     peer.media_open=0;press(KEY_EVENT_LONG,'p');

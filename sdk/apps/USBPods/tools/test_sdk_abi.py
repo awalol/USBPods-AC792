@@ -44,5 +44,15 @@ with tempfile.TemporaryDirectory(prefix="usbpods-abi-") as directory:
     media = function(ir["a2dp_source.c.o"], "bt_source_a2dp_send_media_packet")
     assert "@sbc_packet_head_buf" in media and "@l2cap_send_a2dp_source_internal" in media
     assert "getelementptr" in function(ir["a2dp_source.c.o"], "a2dp_sbc_encoder_get_param")
+    controller = sdk / "cpu/wl83/liba/btctrler.a"
+    lmp = directory / "lmp.c.o"
+    lmp.write_bytes(subprocess.check_output([str(tools / "llvm-ar.exe"), "p", str(controller), lmp.name]))
+    output = directory / "lmp.ll"
+    subprocess.run([str(tools / "opt.exe"), "-S", str(lmp), "-o", str(output)], check=True)
+    power = function(output.read_text(), "lmp_set_fix_power")
+    assert re.search(r"define void @lmp_set_fix_power\(i8\*[^,]*, i8 zeroext\)", power)
+    assert "@lmp_conn_for_address(i8* %0)" in power
+    assert re.search(r"@bredr_pwr_set\(i8\* %\d+, i8 signext 0, i8 signext %1\)", power)
+    print("PASS: WL83 addressed absolute transmit power update")
 print("PASS: pinned btstack hash/exports, absent emitter-by-address API, support_profile "
       "offset 10, SBC-only Source SEP filter, sbc_t hook and native media wrapper")

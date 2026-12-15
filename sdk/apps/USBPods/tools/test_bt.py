@@ -79,6 +79,7 @@ static int gpio_set_pull_up(int, int);
 static int gpio_set_pull_down(int, int);
 static int gpio_set_die(int, int);
 static int gpio_direction_output(int, int);
+static int gpio_read(int);
 static void bt_max_pwr_set(int, int, int, int);
 static void bredr_set_fix_pwr(u8);
 static void bt_set_user_ctrl_conn_num(u8);
@@ -242,9 +243,12 @@ void usbpods_codec_negotiated_ldac(u32 format, u32 bitrate) {
 }
 #endif
 int usbpods_settings_option(u8 op, u8 value, u8 extra) {
-    if (op == USBPODS_CMD_TX_POWER) {
+    if (op == USBPODS_CMD_RF_SWITCH) {
+        if (value > 1) return USBPODS_INVALID;
+        cfg.encoder_modes = (cfg.encoder_modes & ~4u) | (value << 2);
+    } else if (op == USBPODS_CMD_TX_POWER) {
         if (value > USBPODS_TX_POWER_MAX && value != USBPODS_TX_POWER_AUTO) return USBPODS_INVALID;
-        cfg.encoder_modes = (cfg.encoder_modes & 3) | ((value + 1) << 4);
+        cfg.encoder_modes = (cfg.encoder_modes & 0x0f) | ((value + 1) << 4);
     } else if (op == USBPODS_CMD_LHDC_RATE) {
         if (value < USBPODS_LHDC_RATE_256 || value > USBPODS_LHDC_RATE_1000) return USBPODS_INVALID;
         cfg.lhdc_rate = value;
@@ -306,9 +310,28 @@ void usbpods_led_set(u8 on) { led_on = on; }
 static int gpio_set_pull_up(int pin, int v) { return 0; }
 static int gpio_set_pull_down(int pin, int v) { return 0; }
 static int gpio_set_die(int pin, int v) { return 0; }
-static int gpio_direction_output(int pin, int v) { return 0; }
+static int rf_level, rf_calls, rf_fail, rf_read_mismatch;
+static int gpio_direction_output(int pin, int v) {
+    assert(pin == TCFG_RF_SWITCH_IO && (v == 0 || v == 1));
+    rf_calls++;
+    if (rf_fail) return -1;
+    rf_level = v;
+    return 0;
+}
+static int gpio_read(int pin) {
+    assert(pin == TCFG_RF_SWITCH_IO);
+    return rf_level ^ rf_read_mismatch;
+}
 static int power_calls, last_power;
 static void bredr_set_fix_pwr(u8 level) { power_calls++; last_power = level; }
+static int link_power_calls, link_power;
+void lmp_set_fix_power(u8 *addr, u8 level) {
+    assert(native_acl && linked && !disconnecting);
+    assert(!memcmp(addr, test_addr, 6));
+    assert(level <= 10 && level == (last_power == 255 ? 10 : last_power));
+    link_power_calls++;
+    link_power = level;
+}
 static void bt_max_pwr_set(int a, int b, int c, int d) { assert(a==10 && b==6 && c==6 && d==10); }
 static void bt_set_user_ctrl_conn_num(u8 n) {}
 static void set_bt_data_rate_acl_3mbs_mode(u8 n) {}
@@ -541,12 +564,29 @@ static void test_disconnect_dispatch(void) {
 int main(void) {
     test_pump_dispatch();
     cfg.boot_connect = 1;
-    cfg.encoder_modes = 0x60;
+    cfg.encoder_modes = 0x64;
     assert(usbpods_bt_init() == 0);
+    assert(rf_level == TCFG_RF_SWITCH_INTERNAL);
+    assert(usbpods_bt_control(USBPODS_CMD_RF_SWITCH, 0, 0) == USBPODS_NOT_READY);
     assert(usbpods_bt_control(USBPODS_CMD_TX_POWER, 0, 0) == USBPODS_NOT_READY);
     assert(power_calls == 0);
     emit(BT_EVENT_FROM_CON, BT_STATUS_INIT_OK, 0);
     assert(power_calls == 1 && last_power == 5);
+    assert(usbpods_bt_control(USBPODS_CMD_RF_SWITCH, 0, 0) == USBPODS_OK);
+    assert(rf_level == TCFG_RF_SWITCH_EXTERNAL && !USBPODS_RF_SWITCH(cfg));
+    assert(usbpods_tx_power(&cfg) == 5);
+    int before_rf = rf_calls;
+    assert(usbpods_bt_control(USBPODS_CMD_RF_SWITCH, 2, 0) == USBPODS_INVALID);
+    assert(rf_calls == before_rf);
+    rf_fail = 1;
+    assert(usbpods_bt_control(USBPODS_CMD_RF_SWITCH, 1, 0) == USBPODS_FAILED);
+    assert(!USBPODS_RF_SWITCH(cfg) && rf_level == TCFG_RF_SWITCH_EXTERNAL);
+    rf_fail = 0; rf_read_mismatch = 1;
+    assert(usbpods_bt_control(USBPODS_CMD_RF_SWITCH, 1, 0) == USBPODS_FAILED);
+    assert(!USBPODS_RF_SWITCH(cfg));
+    rf_read_mismatch = 0;
+    assert(rf_level == TCFG_RF_SWITCH_EXTERNAL);
+    assert(usbpods_bt_control(USBPODS_CMD_RF_SWITCH, 0, 0) == USBPODS_OK);
     assert(usbpods_bt_control(USBPODS_CMD_TX_POWER, 11, 0) == USBPODS_INVALID);
     assert(usbpods_bt_control(USBPODS_CMD_TX_POWER, 5, 0) == USBPODS_OK);
     assert(power_calls == 1);
@@ -565,6 +605,8 @@ int main(void) {
     assert(dial_requests == 0); /* No page before inquiry cancellation completes. */
     emit(BT_EVENT_FROM_HCI, HCI_EVENT_INQUIRY_COMPLETE, 0);
     assert(connecting && !searching && !waiting_candidate_page && dial_requests == 1);
+    assert(usbpods_bt_control(USBPODS_CMD_TX_POWER, 0, 0) == USBPODS_BUSY);
+    assert(!link_power_calls && power_calls == 3 && usbpods_tx_power(&cfg) == 255);
     native_acl = 1;
     emit(BT_EVENT_FROM_HCI, HCI_EVENT_CONNECTION_COMPLETE, 0);
     assert(linked && !channel_open && !remembered);
@@ -633,6 +675,26 @@ int main(void) {
     native_channels |= A2DP_CH;
     profile_poll(); /* Channel polling catches a missing media event. */
     assert(channel_open && remembered == 1 && media_starts == 1 && name_requests == 2);
+    /* The public override alone never changes an existing WL83 ACL. */
+    assert(usbpods_bt_control(USBPODS_CMD_TX_POWER, 0, 0) == USBPODS_OK);
+    assert(link_power_calls == 1 && link_power == 0 && last_power == 0);
+    assert(usbpods_bt_control(USBPODS_CMD_TX_POWER, 7, 0) == USBPODS_OK);
+    assert(link_power_calls == 2 && link_power == 7 && last_power == 7);
+    assert(usbpods_bt_control(USBPODS_CMD_TX_POWER, 11, 0) == USBPODS_INVALID);
+    assert(link_power_calls == 2 && last_power == 7);
+    assert(usbpods_bt_control(USBPODS_CMD_TX_POWER, 255, 0) == USBPODS_OK);
+    assert(link_power_calls == 3 && link_power == 10 && last_power == 255);
+    assert(usbpods_bt_control(USBPODS_CMD_TX_POWER, 255, 0) == USBPODS_OK);
+    assert(link_power_calls == 4 && link_power == 10 && last_power == 255);
+    assert(channel_open && playback && !disconnecting && !addressed_disconnects);
+    assert(usbpods_bt_control(USBPODS_CMD_RF_SWITCH, 1, 0) == USBPODS_OK);
+    assert(rf_level == TCFG_RF_SWITCH_INTERNAL && USBPODS_RF_SWITCH(cfg));
+    assert(snapshot.rf_switch == 2);
+    assert(usbpods_tx_power(&cfg) == 255 && channel_open && !disconnecting);
+    assert(usbpods_bt_control(USBPODS_CMD_TX_POWER, 255, 0) == USBPODS_OK);
+    assert(USBPODS_RF_SWITCH(cfg));
+    assert(usbpods_bt_control(USBPODS_CMD_RF_SWITCH, 0, 0) == USBPODS_OK);
+    assert(snapshot.rf_switch == 1);
     struct usbpods_bt_snapshot battery_view;
     publish_snapshot();
     usbpods_bt_get(&battery_view);
@@ -688,6 +750,10 @@ int main(void) {
     usbpods_bt_get(&battery_view);
     assert(battery_view.battery_percent == 0xff);
     assert(disconnect_job.state == 1 && !disconnect_job.cancel_page);
+    assert(usbpods_bt_control(USBPODS_CMD_TX_POWER, 4, 0) == USBPODS_OK);
+    assert(last_power == 4 && link_power_calls == 5);
+    assert(usbpods_bt_control(USBPODS_CMD_TX_POWER, 255, 0) == USBPODS_OK);
+    assert(last_power == 255 && link_power_calls == 5);
     assert(stops == previous_stops + 1);
     int previous_pumps = pump_calls;
     pump_tick(NULL);

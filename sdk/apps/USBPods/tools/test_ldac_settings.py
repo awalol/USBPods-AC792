@@ -69,7 +69,7 @@ int main(void) {
     usbpods_settings_init();
     struct usbpods_settings readback;
     usbpods_settings_get(&readback);
-    assert(readback.version==7&&USBPODS_LDAC_MODE(readback)==USBPODS_LDAC_HW_FFT);
+    assert(readback.version==8&&USBPODS_LDAC_MODE(readback)==USBPODS_LDAC_HW_FFT);
     assert(USBPODS_LHDC_MODE(readback)==USBPODS_LHDC_HW_FFT);
     assert(readback.ldac_quality==2&&readback.lhdc_rate==5&&readback.preferred_codec==3);
     assert(readback.usb_volume==77&&!memcmp(readback.slots,saved.slots,sizeof(saved.slots)));
@@ -89,6 +89,14 @@ int main(void) {
     assert(!usbpods_settings_flush());
     usbpods_settings_init();usbpods_settings_get(&readback);
     assert(!readback.ldac_quality&&!memcmp(readback.slots,saved.slots,sizeof(saved.slots)));
+
+    /* New settings coexist across every software/hardware FFT combination. */
+    assert(usbpods_settings_option(USBPODS_CMD_RF_SWITCH,1,0)==USBPODS_OK);
+    assert(usbpods_settings_option(USBPODS_CMD_TX_POWER,0,0)==USBPODS_OK);
+    assert(!usbpods_settings_flush());
+    usbpods_settings_init();usbpods_settings_get(&readback);
+    assert(USBPODS_RF_SWITCH(readback)==1 && usbpods_tx_power(&readback)==0);
+    assert(USBPODS_LDAC_MODE(readback)==USBPODS_LDAC_HW_FFT && USBPODS_LHDC_MODE(readback)==USBPODS_LHDC_HW_FFT);
 
     /* Existing explicit software/256 kbps choices survive both v4 and v5. */
     saved.encoder_modes=0;saved.lhdc_rate=USBPODS_LHDC_RATE_256;
