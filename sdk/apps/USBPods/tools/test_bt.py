@@ -37,6 +37,7 @@ struct bt_event { u8 event, args[7]; u32 value; };
 #define MIN(a,b) ((a) < (b) ? (a) : (b))
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
 #define A2DP_SRC_CH 0x2000
+#define HFP_AG_CH 0x80
 #define A2DP_CH 0x04
 #define Q_CALLBACK 1
 #define BT_EVENT_FROM_HCI 2
@@ -69,6 +70,8 @@ static u16 bt_get_curr_channel_state_for_addr(u8 *);
 static void bt_emitter_send_media_toggle(u8 *, u8);
 static void delete_link_key(u8 *, u8);
 static int bt_a2dp_source_init(void *, u16, int);
+static int bt_hfp_ag_buf_init(void *, int, int);
+static void bt_set_disable_hfp_ag_flag(u8);
 static void bt_set_emitter_pin_code_flag(u8);
 static void bt_inquiry_result_handle_register(u8 (*)(char *, u8, u8 *, u32, char));
 static void bt_read_remote_name_handle_register(void (*)(u8, u8 *, u8 *));
@@ -93,6 +96,7 @@ static struct usbpods_settings cfg;
 static u8 native_emitter;
 static u8 native_acl, native_avdtp;
 static u16 native_channels;
+static u8 battery_level = 0xff, ag_initialized, calls_disabled;
 /* Prefix of the SDK configuration read by the native A2DP implementation. */
 struct _stack_config {
     u32 device_class;
@@ -188,6 +192,17 @@ static int bt_a2dp_source_init(void *buf, u16 len, int enable) {
     return 0;
 }
 static void bt_set_emitter_pin_code_flag(u8 value) { assert(value == 0); }
+static void bt_set_disable_hfp_ag_flag(u8 flag) { calls_disabled = flag; }
+static int bt_hfp_ag_buf_init(void *buf, int len, int enable) {
+    assert(!buf && !len && enable && calls_disabled);
+    ag_initialized = 1;
+    return 0;
+}
+u8 hfp_ag_get_battery_level(u8 *addr) {
+    assert(ag_initialized && (native_channels & HFP_AG_CH));
+    assert(!memcmp(addr, test_addr, 6));
+    return battery_level;
+}
 static void bt_inquiry_result_handle_register(u8 (*cb)(char *, u8, u8 *, u32, char)) {
     inquiry_cb = cb;
 }
@@ -603,6 +618,27 @@ int main(void) {
     native_channels |= A2DP_CH;
     profile_poll(); /* Channel polling catches a missing media event. */
     assert(channel_open && remembered == 1 && media_starts == 1 && name_requests == 2);
+    struct usbpods_bt_snapshot battery_view;
+    publish_snapshot();
+    usbpods_bt_get(&battery_view);
+    assert(battery_view.battery_percent == 0xff);
+    native_channels |= HFP_AG_CH;
+    profile_poll();
+    const u8 levels[] = {0xff, 0, 9, 10, 6};
+    const u8 percents[] = {0xff, 10, 100, 0xff, 70};
+    for (size_t i = 0; i < ARRAY_SIZE(levels); i++) {
+        battery_level = levels[i];
+        publish_snapshot();
+        usbpods_bt_get(&battery_view);
+        assert(battery_view.battery_percent == percents[i]);
+    }
+    native_channels &= ~HFP_AG_CH;
+    profile_poll();
+    publish_snapshot();
+    usbpods_bt_get(&battery_view);
+    assert(battery_view.battery_percent == 0xff);
+    native_channels |= HFP_AG_CH;
+    profile_poll();
     resolved = calloc(1, sizeof(*resolved));
     memcpy(resolved->addr, test_addr, 6);
     strcpy(resolved->name, "MOONDROP EDGE 2 renamed");
@@ -633,6 +669,9 @@ int main(void) {
     defer_disconnect = 1;
     assert(reconnect_for_usb_format(&sbc));
     assert(disconnecting && next_action == 'r' && !addressed_disconnects);
+    publish_snapshot();
+    usbpods_bt_get(&battery_view);
+    assert(battery_view.battery_percent == 0xff);
     assert(disconnect_job.state == 1 && !disconnect_job.cancel_page);
     assert(stops == previous_stops + 1);
     int previous_pumps = pump_calls;

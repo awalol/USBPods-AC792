@@ -252,6 +252,7 @@ int main(int argc,char **argv){
     sbc.allocation=2;assert(usbpods_codec_negotiated(&sbc)<0);usbpods_codec_get(&live);assert(!live.codec&&!live.rate);
     sbc.allocation=0;sbc.frequency=3;assert(!usbpods_codec_negotiated(&sbc));
     peer.ready=peer.linked=peer.media_open=1;peer.channels=0x2004;
+    peer.battery_percent=0xff;
     memcpy(peer.addr,old.slots[1].addr,6);strcpy(peer.name,old.slots[1].name);
     peer.scan_count=1;peer.scan[0].rssi=-25;
     memcpy(peer.scan[0].addr,peer.addr,6);strcpy(peer.scan[0].name,peer.name);
@@ -269,6 +270,13 @@ int main(int argc,char **argv){
         }
     }
     assert(!usbpods_control_get(99,buf,256));
+    assert(usbpods_control_get(3,buf,sizeof(buf))==40 && buf[8]==0xff);
+    peer.battery_percent=70;
+    assert(usbpods_control_get(3,buf,sizeof(buf))==40 && buf[8]==70);
+    peer.media_open=0;
+    assert(usbpods_control_get(3,buf,sizeof(buf))==40 && buf[8]==0xff);
+    peer.media_open=1;
+    peer.battery_percent=0xff;
 
     usbpods_core_temperature_init();
     assert(temperature_timer);
