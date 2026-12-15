@@ -196,6 +196,17 @@ def source(ir, lhdc=True, ldac=False):
     return ir + "".join(f"\ndeclare i32 @usbpods_{name}_stream_start(i8*)\n" for name, _ in codecs)
 
 
+def hfp_ag(ir):
+    # XAPL sets the support flag before any IPHONEACCEV report. The SDK
+    # clears that flag on reuse but leaves the previous peer's level intact.
+    return edit_function(ir, "hfp_ag_conn_var_init", lambda code: replace_once(
+        code, "  ret void,",
+        "  %battery = getelementptr inbounds %struct.hfp_ag_con, %struct.hfp_ag_con* %0, i32 0, i32 4\n"
+        "  store i8 -1, i8* %battery, align 1\n"
+        "  ret void,",
+    ))
+
+
 def main():
     if len(sys.argv) not in (6, 7):
         raise SystemExit("Usage: extend_lhdc_btstack.py archive output ar opt LHDC [LDAC]")
@@ -212,7 +223,8 @@ def main():
     with tempfile.TemporaryDirectory(dir=output.parent) as directory:
         directory = Path(directory)
         objects = []
-        members = [("a2dp.c.o", lambda ir: a2dp(ir, lhdc, ldac))]
+        members = [("a2dp.c.o", lambda ir: a2dp(ir, lhdc, ldac)),
+                   ("hfp_ag_profile.c.o", hfp_ag)]
         if lhdc or ldac:
             members.extend((("avdtp.c.o", lambda ir: avdtp(ir, lhdc, ldac)),
                             ("a2dp_source.c.o", lambda ir: source(ir, lhdc, ldac))))
