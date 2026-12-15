@@ -28,7 +28,9 @@ static const u8 report_descriptor[] = {
     0x85, 11, 0x09, 11, 0x95, 189, 0xb1, 0x02,
     0x85, 12, 0x09, 12, 0x95, 16, 0xb1, 0x02,
     0x85, 13, 0x09, 13, 0x95, 64, 0xb1, 0x02,
-    0x85, 14, 0x09, 14, 0x95, USBPODS_EDGE2_SIZE, 0xb1, 0x02, 0xc0
+    0x85, 14, 0x09, 14, 0x95, USBPODS_EDGE2_SIZE, 0xb1, 0x02,
+    0x85, 15, 0x09, 15, 0x95, USBPODS_EQ_REPORT_SIZE, 0xb1, 0x02,
+    0x85, 16, 0x09, 16, 0x95, USBPODS_EQ_CHUNK_SIZE, 0xb1, 0x02, 0xc0
 };
 
 const u8 *usbpods_hid_report_descriptor(u32 *len)
@@ -42,7 +44,9 @@ const u8 *usbpods_hid_report_descriptor(u32 *len)
  * in HID SET_REPORT; WebUSB sends the payload only. */
 static u32 receive_command(struct usb_device_t *device, struct usb_ctrlrequest *req)
 {
-    u8 data[9];
+    u8 data[1 + USBPODS_EQ_CHUNK_SIZE];
+    u8 report = req->wValue;
+    u8 expected = report == 16 ? USBPODS_EQ_CHUNK_SIZE : 8;
     u16 size = req->wLength;
     if (size > sizeof(data)) {
         usb_set_setup_phase(device, USB_EP0_SET_STALL);
@@ -53,13 +57,12 @@ static u32 receive_command(struct usb_device_t *device, struct usb_ctrlrequest *
     u32 received = usb_read_count0(id);
     usb_read_ep0(id, data, MIN(received, size));
     u8 hid = (req->bRequestType & USB_TYPE_MASK) == USB_TYPE_CLASS;
-    if (received != size || (hid && (size != 9 || data[0] != 2)) ||
-        (!hid && size != 8)) {
+    if (received != size || size != expected + hid || (hid && data[0] != report)) {
         usb_set_setup_phase(device, USB_EP0_SET_STALL);
         usb_ep0_Set_Stall(id);
         return USB_EP0_SET_STALL;
     }
-    int result = usbpods_control_set(2, data + (hid ? 1 : 0), size - (hid ? 1 : 0));
+    int result = usbpods_control_set(report, data + hid, expected);
     if (result != USBPODS_PENDING && result != USBPODS_OK) {
         usb_set_setup_phase(device, USB_EP0_SET_STALL);
         usb_ep0_Set_Stall(id);
@@ -86,7 +89,8 @@ int usbpods_hid_setup(struct usb_device_t *device, struct usb_ctrlrequest *req)
         if (!len || !req->wLength) usb_set_setup_phase(device, USB_EP0_SET_STALL);
         else usb_set_data_payload(device, req, data, len + 1);
     } else if (req->bRequest == USB_REQ_SET_REPORT && req->bRequestType == 0x21 &&
-               id == 2 && req->wLength == 9) {
+               ((id == 2 && req->wLength == 9) ||
+                (id == 16 && req->wLength == 1 + USBPODS_EQ_CHUNK_SIZE))) {
         usb_set_setup_recv(device, receive_command);
     } else {
         usb_set_setup_phase(device, USB_EP0_SET_STALL);
@@ -102,7 +106,8 @@ static u32 vendor_setup(struct usb_device_t *device, struct usb_ctrlrequest *req
         if (len && req->wLength) usb_set_data_payload(device, req, data, len);
         else usb_set_setup_phase(device, USB_EP0_SET_STALL);
     } else if (req->bRequestType == 0x41 && req->bRequest == 0x11 &&
-               req->wValue == 2 && req->wLength == 8) {
+               ((req->wValue == 2 && req->wLength == 8) ||
+                (req->wValue == 16 && req->wLength == USBPODS_EQ_CHUNK_SIZE))) {
         usb_set_setup_recv(device, receive_command);
     } else if (req->bRequestType == 0x81 && req->bRequest == USB_REQ_GET_INTERFACE &&
                req->wValue == 0 && req->wLength == 1) {

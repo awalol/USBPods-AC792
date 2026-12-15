@@ -25,6 +25,11 @@ static u16 last_token;
 static u16 core_temp_mv;
 static u8 temperature_device_id[8];
 static u32 epoch, ticks;
+/* Two bounded EP0 transfers stage a complete curve. Only a matching
+ * session/token in a queued command can consume it on btstack. */
+static struct {
+    u8 key[4], bands, received, curve[USBPODS_EQ_CURVE_SIZE];
+} eq_upload;
 
 static void sample_core_temperature(void *priv)
 {
@@ -79,7 +84,7 @@ static void wire_addr(u8 *out, const u8 *native)
 static u16 report_size(u8 id)
 {
     static const u16 sizes[] = {0, 0, 8, 40, 16, 80, 126, 16, 241, 121, 24, 189, 16, 64,
-                                USBPODS_EDGE2_SIZE};
+                                USBPODS_EDGE2_SIZE, USBPODS_EQ_REPORT_SIZE};
     return id < ARRAY_SIZE(sizes) ? sizes[id] : 0;
 }
 
@@ -131,6 +136,7 @@ u16 usbpods_control_get(u8 id, u8 *out, u16 capacity)
         data[30] = settings.codec_dis;
         data[31] = usbpods_edge2_available(&bt) ? 2 : 1; /* 0 legacy, 1 capable, 2 ready */
         if (bt.linked) wire_addr(data + 32, bt.addr);
+        data[38] = 1; /* EDGE 2 EQ reports 15/16 */
         break;
     case 4:
         put16(data, 3);
@@ -232,6 +238,9 @@ u16 usbpods_control_get(u8 id, u8 *out, u16 capacity)
     case 14:
         usbpods_edge2_report(data);
         break;
+    case 15:
+        usbpods_edge2_eq_report(data);
+        break;
     /* Unsupported AirPods, phone, identity and licence reports are empty.
      * CAPS marks those features absent; SET is rejected, never acknowledged
      * as a successful licence installation. */
@@ -246,14 +255,38 @@ void usbpods_control_reset(void)
 {
     spin_lock(&control_lock);
     epoch++;
+    eq_upload.received = 0;
     queue_read = queue_count = completed_next = 0;
     memset(completed, 0, sizeof(completed));
     last_op = last_result = last_token = 0;
     spin_unlock(&control_lock);
 }
 
+static int stage_eq(const u8 *data)
+{
+    u8 count = data[2], start = data[3];
+    if (data[0] != USBPODS_CMD_EDGE2 || data[1] != USBPODS_EQ_WRITE ||
+        !count || count > USBPODS_EQ_MAX_BANDS || (start != 0 && start != 7) ||
+        start >= count || !command_token(data)) return USBPODS_INVALID;
+    spin_lock(&control_lock);
+    if (!start) {
+        memcpy(eq_upload.key, data + 4, 4);
+        eq_upload.bands = count;
+        memcpy(eq_upload.curve, data + 8, 2);
+    } else if (!eq_upload.received || eq_upload.bands != count ||
+               memcmp(eq_upload.key, data + 4, 4) || memcmp(eq_upload.curve, data + 8, 2)) {
+        spin_unlock(&control_lock);
+        return USBPODS_INVALID;
+    }
+    eq_upload.received = MIN(count, start + 7);
+    memcpy(eq_upload.curve + 2 + start * 7, data + 10, (eq_upload.received - start) * 7);
+    spin_unlock(&control_lock);
+    return USBPODS_OK;
+}
+
 int usbpods_control_set(u8 id, const u8 *data, u16 len)
 {
+    if (id == 16 && data && len == USBPODS_EQ_CHUNK_SIZE) return stage_eq(data);
     if (id != 2 || !data || len != 8) return USBPODS_INVALID;
     spin_lock(&control_lock);
     for (int i = 0; i < queue_count; i++) {
@@ -305,6 +338,21 @@ static int execute_command(const u8 *data)
 #endif
         return usbpods_bt_control(op, value, extra);
     case USBPODS_CMD_EDGE2:
+        if (value == USBPODS_EQ_WRITE) {
+            u8 curve[USBPODS_EQ_CURVE_SIZE];
+            spin_lock(&control_lock);
+            int valid = extra && eq_upload.received == extra && eq_upload.bands == extra &&
+                        !memcmp(eq_upload.key, data + 4, 4);
+            if (valid) {
+                memcpy(curve, eq_upload.curve, sizeof(curve));
+                eq_upload.received = 0;
+            }
+            spin_unlock(&control_lock);
+            if (!valid) return USBPODS_INVALID;
+            return usbpods_edge2_eq_start(value, extra, command_token(data), curve);
+        }
+        if (value >= USBPODS_EQ_READ)
+            return usbpods_edge2_eq_start(value, extra, command_token(data), NULL);
         return usbpods_edge2_control(value, extra, command_token(data));
     case 24: case 25: case 26: case 43: case 49:
     case USBPODS_CMD_SHORT_BUTTON: case USBPODS_CMD_LONG_BUTTON:

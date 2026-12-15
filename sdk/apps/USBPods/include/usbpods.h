@@ -173,6 +173,15 @@ void usbpods_control_tick(void);
 int usbpods_bt_control(u8 command, u8 value, u8 extra);
 void usbpods_bt_get(struct usbpods_bt_snapshot *out);
 #define USBPODS_EDGE2_SIZE 36
+#define USBPODS_EQ_READ 8
+#define USBPODS_EQ_SELECT 9
+#define USBPODS_EQ_WRITE 10
+#define USBPODS_EQ_REPORT_SIZE 147
+#define USBPODS_EQ_CHUNK_SIZE 63
+#define USBPODS_EQ_MAX_BANDS 14
+#define USBPODS_EQ_CURVE_SIZE (2 + 7 * USBPODS_EQ_MAX_BANDS)
+int usbpods_edge2_eq_start(u8 action, u8 value, u16 token, const u8 *curve);
+void usbpods_edge2_eq_report(u8 *data);
 int usbpods_edge2_available(const struct usbpods_bt_snapshot *bt);
 int usbpods_edge2_control(u8 action, u8 value, u16 token);
 void usbpods_edge2_tick(u32 usb_epoch);
