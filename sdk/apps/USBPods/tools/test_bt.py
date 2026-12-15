@@ -46,6 +46,9 @@ struct bt_event { u8 event, args[7]; u32 value; };
 #define TCFG_RF_SWITCH_IO 1
 #define TCFG_RF_SWITCH_EXTERNAL 0
 #define TCFG_RF_SWITCH_INTERNAL 1
+#define IO_GROUP_NUM 16
+static struct { u32 IN, OUT, DIR; } port_a;
+#define JL_PORTA (&port_a)
 /* Native interfaces are stubbed; tests exercise application transitions. */
 enum {
     USER_CTRL_INQUIRY_CANCEL = 100,
@@ -79,7 +82,6 @@ static int gpio_set_pull_up(int, int);
 static int gpio_set_pull_down(int, int);
 static int gpio_set_die(int, int);
 static int gpio_direction_output(int, int);
-static int gpio_read(int);
 static void bt_max_pwr_set(int, int, int, int);
 static void bredr_set_fix_pwr(u8);
 static void bt_set_user_ctrl_conn_num(u8);
@@ -310,17 +312,18 @@ void usbpods_led_set(u8 on) { led_on = on; }
 static int gpio_set_pull_up(int pin, int v) { return 0; }
 static int gpio_set_pull_down(int pin, int v) { return 0; }
 static int gpio_set_die(int pin, int v) { return 0; }
-static int rf_level, rf_calls, rf_fail, rf_read_mismatch;
+static int rf_level, rf_calls, rf_fail, rf_read_mismatch, rf_input_mode;
 static int gpio_direction_output(int pin, int v) {
     assert(pin == TCFG_RF_SWITCH_IO && (v == 0 || v == 1));
     rf_calls++;
     if (rf_fail) return -1;
     rf_level = v;
+    u32 mask = BIT(pin);
+    if (v ^ rf_read_mismatch) port_a.OUT |= mask;
+    else port_a.OUT &= ~mask;
+    if (rf_input_mode) port_a.DIR |= mask;
+    else port_a.DIR &= ~mask;
     return 0;
-}
-static int gpio_read(int pin) {
-    assert(pin == TCFG_RF_SWITCH_IO);
-    return rf_level ^ rf_read_mismatch;
 }
 static int power_calls, last_power;
 static void bredr_set_fix_pwr(u8 level) { power_calls++; last_power = level; }
@@ -567,6 +570,7 @@ int main(void) {
     cfg.encoder_modes = 0x64;
     assert(usbpods_bt_init() == 0);
     assert(rf_level == TCFG_RF_SWITCH_INTERNAL);
+    assert(port_a.IN == 0 && rf_switch_output() == TCFG_RF_SWITCH_INTERNAL);
     assert(usbpods_bt_control(USBPODS_CMD_RF_SWITCH, 0, 0) == USBPODS_NOT_READY);
     assert(usbpods_bt_control(USBPODS_CMD_TX_POWER, 0, 0) == USBPODS_NOT_READY);
     assert(power_calls == 0);
@@ -586,6 +590,11 @@ int main(void) {
     assert(!USBPODS_RF_SWITCH(cfg));
     rf_read_mismatch = 0;
     assert(rf_level == TCFG_RF_SWITCH_EXTERNAL);
+    rf_input_mode = 1;
+    assert(usbpods_bt_control(USBPODS_CMD_RF_SWITCH, 1, 0) == USBPODS_FAILED);
+    assert(rf_switch_output() == -1 && snapshot.rf_switch == 0);
+    assert(!USBPODS_RF_SWITCH(cfg));
+    rf_input_mode = 0;
     assert(usbpods_bt_control(USBPODS_CMD_RF_SWITCH, 0, 0) == USBPODS_OK);
     assert(usbpods_bt_control(USBPODS_CMD_TX_POWER, 11, 0) == USBPODS_INVALID);
     assert(usbpods_bt_control(USBPODS_CMD_TX_POWER, 5, 0) == USBPODS_OK);
