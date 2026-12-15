@@ -41,6 +41,9 @@ enum usbpods_long_action {
 #define USBPODS_CMD_LONG_BUTTON 55
 #define USBPODS_CMD_EDGE2 56
 #define USBPODS_CMD_EQUALIZER 57
+#define USBPODS_CMD_TX_POWER 58
+#define USBPODS_TX_POWER_MAX 10
+#define USBPODS_TX_POWER_AUTO 0xff
 #define USBPODS_SHORT_BUTTON(cfg) ((cfg).btn_mode & 0x0f)
 #define USBPODS_LONG_BUTTON(cfg) ((cfg).btn_mode >> 4)
 #define USBPODS_LDAC_MODE(cfg) ((cfg).encoder_modes & 1u)
@@ -67,10 +70,16 @@ struct usbpods_settings {
     u8 usb_volume;
     u8 btn_mode;
     u8 lhdc_rate; /* enum usbpods_lhdc_rate */
-    u8 encoder_modes; /* bit 0: LDAC WL83 FFT; bit 1: LHDC WL83 FFT */
+    u8 encoder_modes; /* bits 0/1: LDAC/LHDC FFT; high nibble: 0 auto, 1..11 fixed */
     u8 ldac_quality; /* 0: HQ, 1: SQ, 2: MQ */
     u32 crc;
 };
+
+static inline u8 usbpods_tx_power(const struct usbpods_settings *cfg)
+{
+    u8 code = cfg->encoder_modes >> 4;
+    return code ? code - 1 : USBPODS_TX_POWER_AUTO;
+}
 
 struct usbpods_scan_entry {
     u8 addr[6];

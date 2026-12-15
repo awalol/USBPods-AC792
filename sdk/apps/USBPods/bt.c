@@ -3,6 +3,7 @@
 #include "btstack/avctp_user.h"
 #include "btstack/btstack_task.h"
 #include "classic/hci_lmp.h"
+#include "btcontroller_modules.h"
 #include "event/bt_event.h"
 #include "hci_event.h"
 #include "gpio.h"
@@ -765,6 +766,7 @@ static void command_dispatch(void *arg)
             }
         }
         usbpods_settings_clear();
+        bredr_set_fix_pwr(USBPODS_TX_POWER_AUTO);
         disconnect_peer(0);
         puts("USBPods: forgotten both slots and their link keys\n");
         break;
@@ -819,6 +821,13 @@ int usbpods_bt_control(u8 command, u8 value, u8 extra)
     if (!ready) return USBPODS_NOT_READY;
     control_result = 0;
     switch (command) {
+    case USBPODS_CMD_TX_POWER: {
+        int result = usbpods_settings_option(command, value, extra);
+        if (result == USBPODS_OK && usbpods_tx_power(&cfg) != value) {
+            bredr_set_fix_pwr(value);
+        }
+        return result;
+    }
     case 1: /* CONNECT: repeated clicks do not restart an active page. */
         if (disconnecting || searching) return USBPODS_BUSY;
         if (channel_open || connecting || waiting_candidate_page) return USBPODS_OK;
@@ -980,6 +989,10 @@ static void event_dispatch(void *arg)
             bt_read_remote_name_handle_register(peer_name_result);
             struct usbpods_settings cfg;
             usbpods_settings_get(&cfg);
+            /* Controller initialization clears the fixed BR/EDR level. */
+            if (usbpods_tx_power(&cfg) != USBPODS_TX_POWER_AUTO) {
+                bredr_set_fix_pwr(usbpods_tx_power(&cfg));
+            }
             retry_enabled = cfg.boot_connect;
             if (cfg.boot_connect && cfg.connmode != 3) {
                 connect_slot();
@@ -1180,7 +1193,7 @@ int usbpods_bt_init(void)
     gpio_set_pull_down(TCFG_RF_SWITCH_IO, 0);
     gpio_set_die(TCFG_RF_SWITCH_IO, 1);
     gpio_direction_output(TCFG_RF_SWITCH_IO, TCFG_RF_SWITCH_INTERNAL);
-    bt_max_pwr_set(10, 6, 6, 10);
+    bt_max_pwr_set(USBPODS_TX_POWER_MAX, 6, 6, 10);
     bt_set_user_ctrl_conn_num(1);
     set_bt_data_rate_acl_3mbs_mode(1);
     bt_set_page_timeout_value(8000);

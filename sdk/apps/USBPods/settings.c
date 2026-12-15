@@ -5,7 +5,7 @@
 #include "usbpods.h"
 
 #define SETTINGS_MAGIC 0x55504253u
-#define SETTINGS_VERSION 6
+#define SETTINGS_VERSION 7
 #define EQUALIZER_SETTINGS_ID 2
 #define EQUALIZER_MAGIC 0x31455155u
 
@@ -191,7 +191,9 @@ void usbpods_settings_init(void)
          (settings.lhdc_rate < USBPODS_LHDC_RATE_256 || settings.lhdc_rate > USBPODS_LHDC_RATE_1000)) ||
         (settings.version >= 4 && settings.ldac_quality > 2) ||
         (settings.version == 4 && settings.encoder_modes > 1) ||
-        (settings.version >= 5 && (settings.encoder_modes & ~3u)) ||
+        (settings.version >= 5 && settings.version < 7 && (settings.encoder_modes & ~3u)) ||
+        (settings.version >= 7 && ((settings.encoder_modes & 0x0c) ||
+                                   (settings.encoder_modes >> 4) > USBPODS_TX_POWER_MAX + 1)) ||
         settings.crc != settings_crc(&settings, offsetof(struct usbpods_settings, crc))) {
         settings_defaults();
         revision++;
@@ -206,9 +208,11 @@ void usbpods_settings_init(void)
 #if USBPODS_LHDC_HW_FFT
         if (settings.version < 5) settings.encoder_modes |= 2;
 #endif
-        u8 long_action = settings.btn_mode == USBPODS_SHORT_VOLUME_UP
-                         ? USBPODS_LONG_VOLUME_DOWN_OR_PAIR : USBPODS_LONG_PAIR_OFFLINE;
-        settings.btn_mode |= long_action << 4;
+        if (settings.version < 6) {
+            u8 long_action = settings.btn_mode == USBPODS_SHORT_VOLUME_UP
+                             ? USBPODS_LONG_VOLUME_DOWN_OR_PAIR : USBPODS_LONG_PAIR_OFFLINE;
+            settings.btn_mode |= long_action << 4;
+        }
         settings.version = SETTINGS_VERSION;
         settings.crc = settings_crc(&settings, offsetof(struct usbpods_settings, crc));
         revision++;
@@ -233,6 +237,17 @@ void usbpods_settings_init(void)
 
 int usbpods_settings_option(u8 command, u8 value, u8 extra)
 {
+    if (command == USBPODS_CMD_TX_POWER) {
+        if (value > USBPODS_TX_POWER_MAX && value != USBPODS_TX_POWER_AUTO) return USBPODS_INVALID;
+        u8 code = value == USBPODS_TX_POWER_AUTO ? 0 : value + 1;
+        spin_lock(&settings_lock);
+        if (usbpods_tx_power(&settings) != value) {
+            settings.encoder_modes = (settings.encoder_modes & 0x0f) | (code << 4);
+            revision++;
+        }
+        spin_unlock(&settings_lock);
+        return USBPODS_OK;
+    }
     if (command == USBPODS_CMD_SHORT_BUTTON || command == USBPODS_CMD_LONG_BUTTON) {
         int is_long = command == USBPODS_CMD_LONG_BUTTON;
         if (!(is_long ? long_action_valid(value) : short_action_valid(value))) {

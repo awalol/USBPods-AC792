@@ -117,6 +117,9 @@ u16 usbpods_control_get(u8 id, u8 *out, u16 capacity)
         data[10] = settings.connmode;
         data[11] = settings.usb_volume;
         put32(data + 12, audio.usb_format);
+        /* Legacy firmware returns zero. 1..11 encode levels 0..10, 255 is auto. */
+        u8 power = usbpods_tx_power(&settings);
+        data[16] = power == USBPODS_TX_POWER_AUTO ? power : power + 1;
         data[17] = USBPODS_LONG_BUTTON(settings);
         data[18] = USBPODS_SHORT_BUTTON(settings);
 #if USBPODS_LDAC_SOURCE
@@ -342,6 +345,7 @@ static int execute_command(const u8 *data)
     switch (op) {
     case 1: case 2: case 3: case 4: case 10: case 11: case 12: case 13:
     case 14: case 15: case 16: case 28: case 29: case 30:
+    case USBPODS_CMD_TX_POWER:
 #if USBPODS_LHDC_SOURCE
     case USBPODS_CMD_LHDC_RATE: case USBPODS_CMD_LHDC_MODE:
 #endif
