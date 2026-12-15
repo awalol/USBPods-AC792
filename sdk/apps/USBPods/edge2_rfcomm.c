@@ -33,11 +33,9 @@ static u16 read_le16(const u8 *p)
 
 static int same_remote(const u8 *event_addr)
 {
-    /* WL83 emits reversed addresses, but dials in native address order. */
-    for (unsigned i = 0; i < sizeof(remote); ++i) {
-        if (remote[i] != event_addr[5 - i]) return 0;
-    }
-    return 1;
+    /* WL83 btstack.a implements bt_flip_addr as a six-byte copy for both
+     * RFCOMM events. Only the USB reports use reversed address order. */
+    return memcmp(remote, event_addr, sizeof(remote)) == 0;
 }
 
 static void channel_lost(void)
