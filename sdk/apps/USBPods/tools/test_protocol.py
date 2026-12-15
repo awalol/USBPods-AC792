@@ -14,6 +14,7 @@ compiler = next((shutil.which(n) for n in ("gcc", "clang", "cc") if shutil.which
 if not compiler:
     raise SystemExit("A host C compiler is required")
 header = re.sub(r"^#include.*$", "", (app / "include/usbpods.h").read_text(), flags=re.M)
+header += re.sub(r"^#include.*$", "", (app / "include/edge2_rfcomm.h").read_text(), flags=re.M)
 preamble = r"""
 #include <stdint.h>
 #include <stdio.h>
@@ -92,6 +93,92 @@ static u32 temp_sample = 1, vbg_sample = 256;
 static u8 flash_id[16] = {0x12,0x34,0x56,0x78,0x89,0xab,0xcd,0xef,0x99};
 static void (*temperature_timer)(void *);
 static struct usbpods_bt_snapshot peer;
+static void (*rfcomm_handler)(u8, u16, u8 *, u16);
+static int opens, closes, sends;
+static u8 sent[11];
+void rfcomm_create_channel_internal(void *ctx, void (*handler)(u8,u16,u8*,u16),
+                                    u8 (*addr)[6], u8 channel) {
+    assert(!irq && channel == 1 && !memcmp(*addr, peer.addr, 6));
+    rfcomm_handler = handler;
+    opens++;
+}
+int rfcomm_send_internal(u16 cid, const u8 *data, u16 len) {
+    assert(!irq && cid == 0x123 && len <= sizeof(sent) && len == data[3] + 8);
+    assert(!memcmp(data, "\xff\x04\x00", 3) && !data[4] && data[5] == 0x1d);
+    memcpy(sent, data, len);
+    sends++;
+    return 0;
+}
+void rfcomm_disconnect_internal(u16 cid) {
+    assert(!irq && cid == 0x123);
+    closes++;
+}
+static void reply(u8 feature, u8 command, const char *payload, u8 length) {
+    int before = sends;
+    usbpods_control_tick();
+    assert(sends == before + 1 && sent[6] == feature * 2 && sent[7] == command);
+    u8 data[24] = {0xff,4,0,length,0,0x1d,feature * 2 + 1,command};
+    memcpy(data + 8, payload, length);
+    rfcomm_handler(7, 0x55, data, 3);
+    rfcomm_handler(7, 0x55, data + 3, length + 5);
+}
+static void test_edge2(void) {
+    u8 buf[40], cmd[8] = {56,0,0,0,0,0,0x34,0x12};
+    u8 opened[] = {0x80,14,0,6,5,4,3,2,1,0,0,1,0x23,1,100,0};
+    usbpods_control_reset();
+    peer.linked = peer.encrypted = peer.media_open = 1;
+    memcpy(peer.addr, "\1\2\3\4\5\6", 6);
+    strcpy(peer.name, "MOONDROP EDGE");
+    assert(usbpods_edge2_control(0,0,1) == USBPODS_NOT_READY && !opens);
+    strcpy(peer.name, "MOONDROP EDGE 2");
+    assert(usbpods_control_get(3,buf,40) == 40 && buf[31] == 2);
+    assert(usbpods_edge2_control(1,5,1) == USBPODS_INVALID);
+    assert(usbpods_edge2_control(3,101,1) == USBPODS_INVALID);
+    assert(usbpods_control_set(2,cmd,8) == USBPODS_PENDING && !opens);
+    usbpods_control_tick();
+    assert(opens == 1 && usbpods_edge2_control(1,1,2) == USBPODS_BUSY);
+    rfcomm_handler(4,0x55,opened,sizeof(opened));
+    reply(13,1,"\0\x64",2);
+    assert(sent[3] == 1 && sent[8] == 0);
+    reply(32,3,"\4",1);
+    reply(14,1,"\1\x41\2",3);
+    reply(17,1,"\1",1);
+    reply(20,1,"\0",1);
+    reply(16,2,"\1",1);
+    reply(16,5,"\0",1);
+    reply(0,5,"1.2.5",5);
+    assert(usbpods_control_get(14,buf,40) == 36 && buf[1] == USBPODS_OK);
+    assert(!memcmp(buf+2,"\x34\x12\6\5\4\3\2\1",8));
+    assert(!memcmp(buf+10,"\x64\4\1\x41\1\0\1\0\2" "1.2.5",14));
+    assert(usbpods_edge2_control(1,3,2) == USBPODS_OK);
+    reply(32,3,"\4",1);
+    usbpods_control_tick();
+    assert(sent[6] == 64 && sent[7] == 4 && sent[8] == 3);
+    for (int i=0;i<3;i++) usbpods_control_tick();
+    usbpods_edge2_report(buf);
+    assert(buf[1] == USBPODS_PENDING);
+    reply(32,3,"\3",1); /* SET never ACKs */
+    usbpods_edge2_report(buf);
+    assert(buf[1] == USBPODS_OK && buf[11] == 3 && buf[35] == 1);
+    assert(usbpods_edge2_control(3,50,3) == USBPODS_OK);
+    reply(14,1,"\1\x41\7",3);
+    usbpods_control_tick();
+    assert(sent[7] == 2 && !memcmp(sent+8,"\1\x32\7",3));
+    for (int i=0;i<3;i++) usbpods_control_tick();
+    reply(14,1,"\1\x41\7",3);
+    usbpods_edge2_report(buf);
+    assert(buf[1] == USBPODS_FAILED);
+    assert(usbpods_edge2_control(1,0,4) == USBPODS_OK);
+    for (int i=0;i<20;i++) usbpods_control_tick();
+    usbpods_edge2_report(buf);
+    assert(buf[1] == USBPODS_FAILED && closes == 1);
+    assert(usbpods_edge2_control(1,0,5) == USBPODS_OK && opens == 2);
+    peer.media_open = 0;
+    usbpods_control_tick();
+    rfcomm_handler(4,0x55,opened,sizeof(opened)); /* stale open */
+    usbpods_edge2_report(buf);
+    assert(buf[1] == USBPODS_NOT_READY && closes == 2);
+}
 static u32 (*receive)(struct usb_device_t *, struct usb_ctrlrequest *);
 static u32 (*vendor)(struct usb_device_t *, struct usb_ctrlrequest *);
 extern int usbpods_hid_setup(struct usb_device_t *,struct usb_ctrlrequest *);
@@ -263,7 +350,7 @@ int main(int argc,char **argv){
     assert(usbpods_control_get(8,buf,sizeof(buf))==241&&buf[0]==1);
     assert(usbpods_control_get(12,buf,sizeof(buf))==16&&buf[0]==1&&buf[1]==3&&buf[2]==3);
     assert((buf[5]&15)==0); /* no false AAC/LDAC/ELD/LHDC capability */
-    for(int id=3;id<=13;id++){
+    for(int id=3;id<=14;id++){
         unsigned int full=usbpods_control_get(id,buf,sizeof(buf));assert(full);
         for(unsigned int n=1;n<=full;n++){
             memset(buf,0xa5,sizeof(buf));assert(usbpods_control_get(id,buf,n)==n);assert(buf[n]==0xa5);
@@ -410,7 +497,8 @@ int main(int argc,char **argv){
     assert(usbpods_settings_option(55,4,0)==USBPODS_OK);
     peer.media_open=0;press(KEY_EVENT_LONG,0);
     usbpods_codec_clear();usbpods_codec_get(&live);assert(!live.codec&&!live.rate&&live.generation>g);
-    puts("PASS: v1/v2/v3 migration, persisted codec/LDAC/LHDC modes/bitrate options/CRC/failure retry, final SBC state, "
+    test_edge2();
+    puts("PASS: Edge 2 RFCOMM/GAIA readback, v1/v2/v3 migration, persisted codec/LDAC/LHDC modes/bitrate options/CRC/failure retry, final SBC state, "
          "wire reports/MAC/short GET, bounded IRQ queue/replay/reset, unsupported commands, "
          "HID ID/Feature/length checks and WebUSB EP0 payload");
 }
@@ -420,7 +508,8 @@ fixtures.mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory(prefix="usbpods-protocol-") as directory:
     directory = Path(directory)
     paths = []
-    for name in ("settings.c", "audio/codec.c", "usb/control.c", "usb/web_config.c"):
+    for name in ("settings.c", "audio/codec.c", "usb/control.c", "usb/web_config.c",
+                 "edge2.c", "edge2_rfcomm.c"):
         source = re.sub(r"^#include.*$", "", (app / name).read_text(), flags=re.M)
         path = directory / (Path(name).stem + ".c")
         path.write_text(preamble + header + source)
