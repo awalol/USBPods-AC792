@@ -57,7 +57,11 @@
 
 /* encoded-frame queue */
 #define LV5E_MAX_QUEUE_FRAMES 4
+#ifdef CONFIG_NO_SDRAM_ENABLE
+#define LV5E_MAX_ENC_FRAME_SAMPLE LV5E_MAX_FRAME_SIZE
+#else
 #define LV5E_MAX_ENC_FRAME_SAMPLE 960
+#endif
 
 /* ------------------------------------------------------------------ */
 /* math helpers                                                        */
@@ -289,7 +293,8 @@ void lv5e_enc_lossy_frequency_operation(lv5e_freq_top_t *frequency, int32_t c,
 typedef struct {
   int32_t fdata_q_quant[LV5E_MAX_FRAME_SIZE];
   int32_t fdata_q_quant_rem[LV5E_MAX_FRAME_SIZE];
-  int32_t fdata_q_quant_bit_num[LV5E_MAX_LOSSY_UMEM8 / 2 + 1];
+  /* Reused for one int per coefficient plus a sentinel, then a byte stream. */
+  int32_t fdata_q_quant_bit_num[LV5E_MAX_LOSSY_UMEM8 / sizeof(int32_t) + 1];
   uint32_t fdata_q_quant_2_symbol[LV5E_MAX_FRAME_SIZE];
   int32_t valid;
   int32_t symbol_flag;
@@ -462,7 +467,8 @@ typedef struct {
   lv5e_enc_context_t lhdc_enc;
   lv5e_cirbuf_t input_cbuf;
   int32_t enc_in_buf[LV5E_MAX_ENC_FRAME_SAMPLE * LV5E_MAX_CH];
-  int32_t enc_out_buf[LV5E_MAX_ENC_FRAME_SAMPLE * LV5E_MAX_CH];
+  /* Two channel bitstreams plus the two-byte frame header. */
+  uint32_t enc_out_buf[LV5E_MAX_CH * 171 + 1];
   const uint32_t *bitrate_table; /* 15 entries */
 } lv5e_parameters_t;
 

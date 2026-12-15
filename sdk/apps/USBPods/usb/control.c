@@ -131,7 +131,11 @@ u16 usbpods_control_get(u8 id, u8 *out, u16 capacity)
         break;
     case 4:
         put16(data, 3);
+#ifdef CONFIG_NO_SDRAM_ENABLE
+        memcpy(data + 2, "AC7925BE-S", 10);
+#else
         memcpy(data + 2, "AC7925BE-8", 10);
+#endif
         break;
     case 5:
         data[0] = settings.slot + 1;

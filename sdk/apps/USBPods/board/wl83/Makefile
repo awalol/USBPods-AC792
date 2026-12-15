@@ -291,6 +291,7 @@ cxx_SRC_FILES :=
 
 # Native SBC is provided by this SDK's media.a.
 UAC ?= 1
+DDR ?= 1
 LHDC ?= 1
 LDAC ?= 1
 LDAC_HW_FFT ?= 1
@@ -304,6 +305,12 @@ else
 PYTHON ?= python3
 OPT := $(TOOL_DIR)/opt
 endif
+ifeq ($(DDR),0)
+DEFINES += -DCONFIG_NO_SDRAM_ENABLE -DCONFIG_SFC_ENABLE -DLHDCV5_NO_MALLOC
+else ifneq ($(DDR),1)
+$(error DDR must be 0 or 1)
+endif
+
 ifeq ($(UAC),1)
 DEFINES += -DUSB_AUDIO_VERSION=0x10
 else ifeq ($(UAC),2)
@@ -449,7 +456,7 @@ endif
 $(OBJS): Makefile ../../../../apps/USBPods/board/wl83/.uac-config
 
 ../../../../apps/USBPods/board/wl83/.uac-config: force_build_stamp
-	$(QUITE) $(PYTHON) ../../tools/build_config.py $(UAC) $(LHDC) $(LDAC) $(LDAC_HW_FFT) $(LHDC_HW_FFT)
+	$(QUITE) $(PYTHON) ../../tools/build_config.py $(UAC) $(LHDC) $(LDAC) $(LDAC_HW_FFT) $(LHDC_HW_FFT) $(DDR)
 
 $(BTSTACK): $(BTSTACK_ORIGINAL) ../../tools/extend_lhdc_btstack.py
 	$(info +EXTEND $<)

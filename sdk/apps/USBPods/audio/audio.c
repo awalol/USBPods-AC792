@@ -30,7 +30,10 @@ struct ldac_payload {
     u8 frames;
     u8 data[LDAC_PAYLOAD_BYTES];
 };
+#ifndef CONFIG_NO_SDRAM_ENABLE
 static OS_SEM ldac_wake;
+static void ldac_task(void *unused);
+#endif
 static u8 ldac_task_ready, ldac_wake_pending, ldac_active, ldac_error, ldac_backend;
 static u32 ldac_session;
 static struct usbpods_ldac_encoder *ldac_pending;
@@ -38,7 +41,6 @@ static struct ldac_config ldac_config;
 static struct ldac_payload ldac_queue[LDAC_QUEUE_DEPTH];
 static u8 ldac_head, ldac_count;
 static u32 ldac_encode_max_us, ldac_encode_late, ldac_queue_full, ldac_queue_max_us;
-static void ldac_task(void *unused);
 #endif
 #if USBPODS_LHDC_SOURCE
 #include "lhdcv5_enc.h"
@@ -68,7 +70,10 @@ struct lhdc_payload {
 
 /* pcm_lock protects the handoff, session and output queue. The worker owns
  * the encoder after taking it from lhdc_pending. */
+#ifndef CONFIG_NO_SDRAM_ENABLE
 static OS_SEM lhdc_wake;
+static void lhdc_task(void *unused);
+#endif
 static u8 lhdc_task_ready;
 static u8 lhdc_wake_pending;
 static u8 lhdc_active;
@@ -85,7 +90,48 @@ static u32 lhdc_encode_max_us;
 static u32 lhdc_encode_late;
 static u32 lhdc_queue_full;
 static u32 lhdc_queue_max_us;
-static void lhdc_task(void *unused);
+#endif
+
+#if defined(CONFIG_NO_SDRAM_ENABLE) && (USBPODS_LHDC_SOURCE || USBPODS_LDAC_SOURCE)
+#define SHARED_CODEC_WORKER 1
+/* A2DP selects one encoder. STOP waits for any in-flight work before START
+ * overwrites this memory. The worker never waits while holding pcm_lock. */
+#if USBPODS_LHDC_SOURCE
+#include "../third_party/lhdcv5/src/lhdcv5_int.h"
+static void lhdc_work(void);
+#endif
+#if USBPODS_LDAC_SOURCE
+static void ldac_work(void);
+#endif
+static union {
+#if USBPODS_LHDC_SOURCE
+    struct lhdcv5_enc lhdc;
+#endif
+#if USBPODS_LDAC_SOURCE
+    u8 ldac[USBPODS_LDAC_STORAGE_BYTES];
+#endif
+} codec_storage __attribute__((aligned(8)));
+#if USBPODS_LDAC_SOURCE
+void *usbpods_ldac_storage(void) { return codec_storage.ldac; }
+#endif
+static OS_SEM codec_wake;
+static OS_MUTEX codec_mutex;
+static u8 codec_ready;
+
+static void codec_task(void *unused)
+{
+    for (;;) {
+        os_sem_pend(&codec_wake, 0);
+        os_mutex_pend(&codec_mutex, 0);
+#if USBPODS_LHDC_SOURCE
+        lhdc_work();
+#endif
+#if USBPODS_LDAC_SOURCE
+        ldac_work();
+#endif
+        os_mutex_post(&codec_mutex);
+    }
+}
 #endif
 
 /* These interfaces are used by sdk/audio/framework/nodes/a2dp_tx_node.c.
@@ -180,7 +226,11 @@ static void wake_lhdc(void)
     lhdc_wake_pending |= post;
     spin_unlock(&pcm_lock);
     if (post) {
+#if SHARED_CODEC_WORKER
+        os_sem_post(&codec_wake);
+#else
         os_sem_post(&lhdc_wake);
+#endif
     }
 }
 #endif
@@ -192,7 +242,11 @@ static void wake_ldac(void)
     u8 post = ldac_task_ready && !ldac_wake_pending;
     ldac_wake_pending |= post;
     spin_unlock(&pcm_lock);
+#if SHARED_CODEC_WORKER
+    if (post) os_sem_post(&codec_wake);
+#else
     if (post) os_sem_post(&ldac_wake);
+#endif
 }
 #endif
 
@@ -201,6 +255,17 @@ void usbpods_audio_init(void)
     struct usbpods_settings cfg;
     usbpods_settings_get(&cfg);
     software_volume = cfg.usb_volume;
+#if SHARED_CODEC_WORKER
+    codec_ready = !os_mutex_create(&codec_mutex) && !os_sem_create(&codec_wake, 0) &&
+                  !task_create(codec_task, NULL, "usbpods_codec");
+#if USBPODS_LDAC_SOURCE
+    ldac_task_ready = codec_ready;
+#endif
+#if USBPODS_LHDC_SOURCE
+    lhdc_task_ready = codec_ready;
+#endif
+    if (!codec_ready) puts("USBPods: codec task creation failed\n");
+#else
 #if USBPODS_LDAC_SOURCE
     ldac_task_ready = !os_sem_create(&ldac_wake, 0) &&
                       !task_create(ldac_task, NULL, "usbpods_ldac");
@@ -212,6 +277,7 @@ void usbpods_audio_init(void)
     if (!lhdc_task_ready) {
         puts("USBPods: LHDC encoding task creation failed\n");
     }
+#endif
 #endif
 }
 
@@ -257,6 +323,9 @@ u32 usbpods_audio_preferred_format(void)
     return format;
 }
 
+#ifdef CONFIG_NO_SDRAM_ENABLE
+SEC(.volatile_ram_code)
+#endif
 void usbpods_audio_rx(void *priv, void *data, int len)
 {
 #if USBPODS_LDAC_SOURCE
@@ -452,6 +521,13 @@ static void stop_pipeline(void)
     lhdc_session++;
 #endif
     spin_unlock(&pcm_lock);
+#if SHARED_CODEC_WORKER
+    /* Invalidate the old session first, then drain it outside the spinlock. */
+    if (codec_ready) {
+        os_mutex_pend(&codec_mutex, 0);
+        os_mutex_post(&codec_mutex);
+    }
+#endif
     sample_rate = 0;
     sample_bits = 0;
     reset_pipeline();
@@ -460,7 +536,9 @@ static void stop_pipeline(void)
     if (wake_ld) wake_ldac();
 #endif
 #if USBPODS_LHDC_SOURCE
+#if !SHARED_CODEC_WORKER
     lhdcv5_enc_free(pending);
+#endif
     if (wake) {
         wake_lhdc();
     }
@@ -566,13 +644,19 @@ int usbpods_lhdc_stream_start(const u8 *addr)
         return -1;
     }
     /* Keep the SDK START hook synchronous for allocation/configuration errors. */
+#if SHARED_CODEC_WORKER
+    lhdcv5_enc_t *encoder = lhdcv5_enc_setup_mem(&codec_storage.lhdc, LHDC_VERSION_1);
+#else
     lhdcv5_enc_t *encoder = lhdcv5_enc_new(LHDC_VERSION_1);
+#endif
     unsigned int samples;
     if (!encoder || lhdc_init_encoder(encoder, &config) != LHDC_FRET_SUCCESS ||
         lhdcv5_enc_get_block_size(encoder, &samples) != LHDC_FRET_SUCCESS ||
         samples == 0 || samples > LHDC_MAX_FRAME_SAMPLES) {
         puts("USBPods: LHDC V5 encoder initialization failed\n");
+#if !SHARED_CODEC_WORKER
         lhdcv5_enc_free(encoder);
+#endif
         return -1;
     }
     sample_rate = config.rate;
@@ -705,7 +789,9 @@ static void lhdc_work(void)
 
         if (next || session != next_session) {
             reset_reader(&reader);
+#if !SHARED_CODEC_WORKER
             lhdcv5_enc_free(encoder);
+#endif
             encoder = next;
             session = next_session;
             epoch = next_epoch;
@@ -807,6 +893,7 @@ static void lhdc_work(void)
     }
 }
 
+#if !SHARED_CODEC_WORKER
 static void lhdc_task(void *unused)
 {
     for (;;) {
@@ -814,6 +901,7 @@ static void lhdc_task(void *unused)
         lhdc_work();
     }
 }
+#endif
 
 static void lhdc_pump(unsigned int capacity, u32 epoch)
 {
@@ -1012,6 +1100,7 @@ static void ldac_work(void)
     }
 }
 
+#if !SHARED_CODEC_WORKER
 static void ldac_task(void *unused)
 {
     for (;;) {
@@ -1019,6 +1108,7 @@ static void ldac_task(void *unused)
         ldac_work();
     }
 }
+#endif
 
 static void ldac_pump(unsigned int capacity, u32 epoch)
 {

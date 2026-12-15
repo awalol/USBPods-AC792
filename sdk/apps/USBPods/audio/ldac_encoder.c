@@ -47,6 +47,19 @@ struct usbpods_ldac_encoder {
 #endif
 };
 
+#ifdef CONFIG_NO_SDRAM_ENABLE
+extern HANDLE_LDAC_BT usbpods_ldac_setup_handle(void *memory, size_t capacity);
+extern void *usbpods_ldac_storage(void);
+struct static_ldac {
+    struct usbpods_ldac_encoder encoder;
+#if USBPODS_LDAC_HW_FFT
+    struct ldac_fft_workspace fft;
+#endif
+    uint64_t handle[3072];
+};
+_Static_assert(sizeof(struct static_ldac) <= USBPODS_LDAC_STORAGE_BYTES, "LDAC storage too small");
+#endif
+
 #if USBPODS_LDAC_HW_FFT
 /* Only the single LDAC encoder worker writes this pointer, around its
  * synchronous encode call. Creation/validation on btstack passes its own
@@ -204,13 +217,20 @@ struct usbpods_ldac_encoder *usbpods_ldac_encoder_create(
         mtu_payload > LDACBT_MAX_NBYTES) {
         return NULL;
     }
+#ifdef CONFIG_NO_SDRAM_ENABLE
+    struct static_ldac *storage = usbpods_ldac_storage();
+    struct usbpods_ldac_encoder *encoder = &storage->encoder;
+    memset(encoder, 0, sizeof(*encoder));
+    encoder->handle = usbpods_ldac_setup_handle(storage->handle, sizeof(storage->handle));
+#else
     struct usbpods_ldac_encoder *encoder = calloc(1, sizeof(*encoder));
     if (!encoder) {
         return NULL;
     }
+    encoder->handle = ldacBT_get_handle();
+#endif
     encoder->mtu = mtu_payload;
     encoder->pcm_bytes = LDACBT_ENC_LSU * channels * (bits/8);
-    encoder->handle = ldacBT_get_handle();
     if (!encoder->handle || ldacBT_init_handle_encode(encoder->handle,
             (mtu_payload < 661 ? 661 : mtu_payload)+18,
             quality, LDACBT_CHANNEL_MODE_STEREO,
@@ -220,14 +240,20 @@ struct usbpods_ldac_encoder *usbpods_ldac_encoder_create(
     }
 #if USBPODS_LDAC_HW_FFT
     if (mode == USBPODS_LDAC_WL83_FFT) {
+#ifdef CONFIG_NO_SDRAM_ENABLE
+        encoder->fft = &storage->fft;
+#else
         encoder->fft = calloc(1, sizeof(*encoder->fft));
+#endif
         if (encoder->fft) {
             prepare_rotation(encoder->fft, rate == 96000 ? 256 : 128);
             int validated = validate_fft(encoder->fft);
             if (validated) {
                 encoder->backend = USBPODS_LDAC_WL83_FFT;
             } else {
+#ifndef CONFIG_NO_SDRAM_ENABLE
                 free(encoder->fft);
+#endif
                 encoder->fft = NULL;
             }
         }
@@ -238,6 +264,9 @@ struct usbpods_ldac_encoder *usbpods_ldac_encoder_create(
 
 void usbpods_ldac_encoder_destroy(struct usbpods_ldac_encoder *encoder)
 {
+#ifdef CONFIG_NO_SDRAM_ENABLE
+    (void)encoder;
+#else
     if (!encoder) {
         return;
     }
@@ -248,6 +277,7 @@ void usbpods_ldac_encoder_destroy(struct usbpods_ldac_encoder *encoder)
     free(encoder->fft);
 #endif
     free(encoder);
+#endif
 }
 
 int usbpods_ldac_encoder_encode(struct usbpods_ldac_encoder *encoder,

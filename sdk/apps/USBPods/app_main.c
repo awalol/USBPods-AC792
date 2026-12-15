@@ -14,6 +14,15 @@ const struct irq_info irq_info_table[] = {
     {-1, -1, -1},
 };
 
+#if defined(CONFIG_NO_SDRAM_ENABLE) && (USBPODS_LHDC_SOURCE || USBPODS_LDAC_SOURCE)
+#if USBPODS_LDAC_SOURCE
+#define CODEC_STACK_WORDS 4096
+#else
+#define CODEC_STACK_WORDS 2048
+#endif
+static u8 codec_stack[sizeof(struct thread_parm) + CODEC_STACK_WORDS * sizeof(u32)] ALIGNE(8);
+#endif
+
 const struct task_info task_info_table[] = {
     {"app_core", 15, 2048, 1024},
     {"sys_event", 29, 512, 0},
@@ -22,11 +31,17 @@ const struct task_info task_info_table[] = {
     {"btencry", 14, 512, 128},
     {"btctrler", 19, 768, 384},
     {"btstack", 18, 2048, 512},
+#ifdef CONFIG_NO_SDRAM_ENABLE
+#if USBPODS_LHDC_SOURCE || USBPODS_LDAC_SOURCE
+    {"usbpods_codec", 17, CODEC_STACK_WORDS, 0, codec_stack},
+#endif
+#else
 #if USBPODS_LHDC_SOURCE
     {"usbpods_lhdc", 17, 2048, 0},
 #endif
 #if USBPODS_LDAC_SOURCE
     {"usbpods_ldac", 17, 4096, 0},
+#endif
 #endif
     {0, 0, 0, 0, 0},
 };

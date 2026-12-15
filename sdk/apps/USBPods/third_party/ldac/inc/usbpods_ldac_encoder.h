@@ -13,6 +13,9 @@ struct usbpods_ldac_encoder;
  * Complete transport frames are regrouped to fit mtu_payload; output can
  * be empty. No frame is fragmented. NULL PCM drains encoder/FIFO on close.
  * All calls must run on the single application's LDAC encoder task. */
+#ifdef CONFIG_NO_SDRAM_ENABLE
+#define USBPODS_LDAC_STORAGE_BYTES (42 * 1024)
+#endif
 struct usbpods_ldac_encoder *usbpods_ldac_encoder_create(
     unsigned rate, unsigned bits, unsigned channels, unsigned mode,
     unsigned quality, unsigned mtu_payload);
