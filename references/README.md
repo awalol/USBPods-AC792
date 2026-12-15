@@ -8,6 +8,7 @@
 
 ## USBPods AC7925BE
 
+- [MOONDROP EDGE 2 调音与预设](2026-12-15-ac7925be-edge2-tuning.md) 跟进独立控制页的 PEQ 分包读写、本地预设和演示验证。
 - [MOONDROP EDGE 2 独立控制页](2026-12-15-ac7925be-edge2-control.md) 记录 GAIA 命令、RFCOMM 通道、网页回读与待做的板测。
 - [蓝牙耳机电量显示](2026-12-15-ac7925be-headset-battery.md) 记录 HFP AG 电量档位、USB 状态报告与网页验证。
 - [关闭 DDR 后的代码体积与 SRAM 布局](2026-12-15-ac7925be-ddr-off.md) 记录 Flash 执行、PCM 接收回调地址、文件系统及编码器占用和主机验证。
