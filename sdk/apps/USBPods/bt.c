@@ -78,6 +78,9 @@ extern int a2dp_send_cmd(u8 *addr, int command);
 extern u8 l2cap_search_channel_exist_via_psm(u16 psm);
 extern u8 hfp_ag_get_battery_level(u8 *addr);
 
+/* WL83 btctrler.a: lmp.c.o looks up a live ACL by native address. */
+extern void lmp_set_fix_power(u8 *addr, u8 level);
+
 #define A2DP_CMD_CONNECT 50
 #define AVDTP_PSM 0x0019
 /* _stack_config.support_profile is a u16 at offset 10 in this SDK. */
@@ -246,6 +249,18 @@ static void profile_wait_begin(void)
     profile_due = ticks + 20; /* Give the native SDP path 1 second first. */
     profile_attempts = profile_timed_out = 0;
     profile_result = 0;
+}
+
+static void apply_tx_power(u8 level)
+{
+    /* WL83's bredr_link_reset_power() is empty. Set the global override
+     * first, then refresh the existing link just as edr_link_create does. */
+    bredr_set_fix_pwr(level);
+    if (linked && !disconnecting && btstack_get_conn_device(peer)) {
+        /* 0xff releases the override, but the link takes an absolute level. */
+        u8 initial = level == USBPODS_TX_POWER_AUTO ? USBPODS_TX_POWER_MAX : level;
+        lmp_set_fix_power(peer, initial);
+    }
 }
 
 static void acl_connected(const u8 *addr)
@@ -766,7 +781,7 @@ static void command_dispatch(void *arg)
             }
         }
         usbpods_settings_clear();
-        bredr_set_fix_pwr(USBPODS_TX_POWER_AUTO);
+        apply_tx_power(USBPODS_TX_POWER_AUTO);
         disconnect_peer(0);
         puts("USBPods: forgotten both slots and their link keys\n");
         break;
@@ -822,9 +837,11 @@ int usbpods_bt_control(u8 command, u8 value, u8 extra)
     control_result = 0;
     switch (command) {
     case USBPODS_CMD_TX_POWER: {
+        /* An outgoing page may already have allocated its controller link. */
+        if (connecting && !disconnecting) return USBPODS_BUSY;
         int result = usbpods_settings_option(command, value, extra);
-        if (result == USBPODS_OK && usbpods_tx_power(&cfg) != value) {
-            bredr_set_fix_pwr(value);
+        if (result == USBPODS_OK && (linked || usbpods_tx_power(&cfg) != value)) {
+            apply_tx_power(value);
         }
         return result;
     }
