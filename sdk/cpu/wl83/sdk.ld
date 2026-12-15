@@ -38,8 +38,6 @@
 
 
 
-
-
 EXTERN(
 _start
 
@@ -49,6 +47,10 @@ sdfile_vfs_ops
 
 nor_sdfile_vfs_ops
 );
+
+
+
+
 
 
 
@@ -62,18 +64,8 @@ TLB_SIZE = 0;
 MMU_TAG_ADDR = 0;
 
 
-
-
-
-OTALOADER_SIZE = 0;
-
-
-
-
-
-SDRAM_ORIGIN = 0x18000120;
-SDRAM_SIZE = (8 * 1024 * 1024) - 0x120 - OTALOADER_SIZE;
-
+SDRAM_ORIGIN = 0x18000000;
+SDRAM_SIZE = 0;
 
 
 
@@ -85,11 +77,16 @@ VIDEO_RAM_SIZE = 128K;
 
 
 
-RAM0_SIZE = 0x11fe00 - 0x100000 - TLB_SIZE - BOOT_INFO_SIZE - 128;
+RAM0_SIZE = 0x11fe00 - 0x100000 - BOOT_INFO_SIZE - 128;
 UPDATA_BEG = 0x11fe00 - 128;
 CODE_BEG = 0x8000120;
 
+
+
+
 FREE_DCACHE_WAY = 0;
+
+
 FREE_ICACHE0_WAY = 0;
 FREE_ICACHE1_WAY = 0;
 
@@ -101,9 +98,9 @@ MEMORY
 {
     rom(rx) : ORIGIN = CODE_BEG, LENGTH = (8 * 1024 * 1024)
     sdram(rwx) : ORIGIN = SDRAM_ORIGIN, LENGTH = SDRAM_SIZE
-    ram0(rwx) : ORIGIN = 0x100000 + TLB_SIZE, LENGTH = RAM0_SIZE
-    boot_info(rwx) : ORIGIN = 0x100000 + TLB_SIZE + RAM0_SIZE, LENGTH = BOOT_INFO_SIZE
-    dcache_ram(rw) : ORIGIN = 0x378000-((FREE_DCACHE_WAY)*4K), LENGTH = FREE_DCACHE_WAY*4K
+    ram0(rwx) : ORIGIN = 0x100000, LENGTH = RAM0_SIZE
+    boot_info(rwx) : ORIGIN = 0x100000 + RAM0_SIZE, LENGTH = BOOT_INFO_SIZE
+    dcache_ram(rw) : ORIGIN = 0x378000-((FREE_DCACHE_WAY)*4K), LENGTH = FREE_DCACHE_WAY*4K - TLB_SIZE
     icache0_ram(rw) : ORIGIN = 0x3c8000-((FREE_ICACHE0_WAY)*4K), LENGTH = FREE_ICACHE0_WAY*4K
     icache1_ram(rw) : ORIGIN = 0x3d8000-((FREE_ICACHE1_WAY)*4K), LENGTH = FREE_ICACHE1_WAY*4K
     video_ram(rwx) : ORIGIN = 0x7f00000, LENGTH = VIDEO_RAM_SIZE
@@ -112,11 +109,7 @@ MEMORY
 
 SECTIONS
 {
-
-
-
-    . = ORIGIN(sdram);
-
+    . = ORIGIN(rom);
     .text ALIGN(4):
     {
         _rom_text_code_begin = .;
@@ -124,12 +117,6 @@ SECTIONS
 
         *startup.S.o(.text)
         *(.boot_code)
-
-
-        *(.dlmalloc_code)
-        *(.mem_heap_code)
-        *(.os_code)
-        *(.os_port_code)
 
 
 
@@ -149,6 +136,26 @@ SECTIONS
         _ctors_end = .;
         PROVIDE(ctors_end = .);
         . = ALIGN(4);
+
+
+
+        *(.dlmalloc_code)
+        *(.dlmalloc_const)
+        *(.mem_heap_code)
+        *(.mem_heap_const)
+
+        _os_begin = .;
+        PROVIDE(os_begin = .);
+        *(.os_code)
+        *(.os_const)
+        *(.os_str)
+        *(.os_port_code)
+        *(.os_port_const)
+        _os_end = .;
+        PROVIDE(os_end = .);
+
+
+
         crypto_begin = .;
         *(.crypto_ecdh_code)
         *(.crypto_ecdh_const)
@@ -591,21 +598,66 @@ SECTIONS
     PROVIDE(video_subdev_end = .);
 
         . = ALIGN(32);
-    }
+    } >rom
 
-
-
-
-
- > sdram
-
-
+    . = ORIGIN(sdram);
     .data ALIGN(32):
     {
-        _sdram_text_code_begin = .;
-        PROVIDE(sdram_text_code_begin = .);
-        _sdram_text_code_end = .;
-        PROVIDE(sdram_text_code_end = .);
+        *(.app.data)
+        *(.*.liba.data)
+        . = ALIGN(4);
+    } > sdram
+
+    .bss ALIGN(32):
+    {
+        *(.wifi_mem_pool)
+        *(.app.data.bss)
+        *(.*.liba.data.bss)
+        . = ALIGN(4);
+    } > sdram
+
+    _EXT_MEMORY_HEAP_BEGIN = ( . + 31 ) / 32 * 32;
+    PROVIDE(EXT_MEMORY_HEAP_BEGIN = (. + 31) / 32 * 32);
+    _EXT_MEMORY_HEAP_END = SDRAM_ORIGIN + SDRAM_SIZE - 32;
+    PROVIDE(EXT_MEMORY_HEAP_END = SDRAM_ORIGIN + SDRAM_SIZE - 32);
+    _EXT_MEMORY_MALLOC_SIZE = _EXT_MEMORY_HEAP_END - _EXT_MEMORY_HEAP_BEGIN;
+    PROVIDE(EXT_MEMORY_MALLOC_SIZE = _EXT_MEMORY_HEAP_END - _EXT_MEMORY_HEAP_BEGIN);
+
+
+    . = ORIGIN(ram0);
+    .ram0_data ALIGN(4):
+    {
+        _ram_text_code_begin = .;
+        PROVIDE(ram_text_code_begin = .);
+        . = ALIGN(4);
+        _SPI_CODE_START = .;
+        *(.spi_code)
+        . = ALIGN(4);
+        _SPI_CODE_END = .;
+
+        *(.cache_code)
+        *(.volatile_ram_code)
+        *(.volatile_ram_power)
+
+
+
+        . = ALIGN(4);
+        _ram_text_code_end = .;
+        PROVIDE(ram_text_code_end = .);
+
+        . = ALIGN(4);
+        *(.volatile_ram)
+        *(.non_volatile_ram)
+        *(.fft_data)
+        *(.os_data)
+        *(.os_port_data)
+
+        . = ALIGN(4);
+        *(.power_driver.data)
+
+
+
+
 
         . = ALIGN(4);
 
@@ -632,223 +684,27 @@ SECTIONS
         *(.clock_critical_txt)
     _clock_critical_handler_end = .;
     PROVIDE(clock_critical_handler_end = .);
-    _gsensor_dev_begin = .;
-    PROVIDE(gsensor_dev_begin = .);
-        *(.gsensor_dev)
-    _gsensor_dev_end = .;
-    PROVIDE(gsensor_dev_end = .);
 
-    _lcd_device_begin = .;
-    PROVIDE(lcd_device_begin = .);
-        *(.lcd_device)
-    _lcd_device_end = .;
-    PROVIDE(lcd_device_end = .);
-
-    _lcd_device_drive_begin = .;
-    PROVIDE(lcd_device_drive_begin = .);
-        *(.lcd_device_drive)
-    _lcd_device_drive_end = .;
-    PROVIDE(lcd_device_drive_end = .);
- . = ALIGN(4);
-
-
-  _ctp_mapping_tab_begin = .;
- PROVIDE(ctp_mapping_tab_begin = .);
-
- _ctp_mapping_tab_system_cmd_begin = .;
- PROVIDE(ctp_mapping_tab_system_cmd_begin = .);
-  *(.ctp_system_cmd)
- _ctp_mapping_tab_system_cmd_end = .;
- PROVIDE(ctp_mapping_tab_system_cmd_end = .);
-
- _ctp_mapping_tab_video_cmd_begin = .;
- PROVIDE(ctp_mapping_tab_video_cmd_begin = .);
-  *(.ctp_video_cmd)
- _ctp_mapping_tab_video_cmd_end = .;
- PROVIDE(ctp_mapping_tab_video_cmd_end = .);
-
- _ctp_mapping_tab_photo_cmd_begin = .;
- PROVIDE(ctp_mapping_tab_photo_cmd_begin = .);
-  *(.ctp_photo_cmd)
- _ctp_mapping_tab_photo_cmd_end = .;
- PROVIDE(ctp_mapping_tab_photo_cmd_end = .);
-
- _ctp_mapping_tab_end = .;
- PROVIDE(ctp_mapping_tab_end = .);
-
- _net_video_stream_sub_begin = .;
- PROVIDE(net_video_stream_sub_begin = .);
-   *(.net_video_stream)
- _net_video_stream_sub_end = .;
- PROVIDE(net_video_stream_sub_end = .);
-
-        . = ALIGN(4);
-
-
-        btctler_data_start = .;
-
-        BTCTLER_CONTROLLER_DATA_START = .;
-        *(.bt_rf.data)
-        *(.hci_controller.data)
-        *(.vendor_manager.data)
-        BTCTLER_CONTROLLER_DATA_SIZE = ABSOLUTE(. - BTCTLER_CONTROLLER_DATA_START);
-
-        BTCTLER_LE_CONTROLLER_DATA_START = .;
-        *(.ble_hci.data)
-        *(.ble_ll.data)
-        *(.ble_rf.data)
-        BTCTLER_LE_CONTROLLER_DATA_SIZE = ABSOLUTE(. - BTCTLER_LE_CONTROLLER_DATA_START);
-
-        BTCTLER_CL_DATA_START = .;
-        *(.lmp.data)
-        *(.lmp_auth.data)
-        *(.classic.data)
-        BTCTLER_CL_DATA_SIZE = ABSOLUTE(. - BTCTLER_CL_DATA_START);
-
-        btctler_data_end = .;
- . = ALIGN(4);
-
-
-        btstack_data_start = .;
-        *(.bt_stack_data)
-        *(.ble_db_data)
-        *(.ble_sm_data)
-        *(.ble_att_data)
-        *(.ble_gatt_data)
-
-
-        BTSTACK_LE_HOST_MESH_DATA_START = .;
-  . = (. +3) & ~ 3;
-        _net_buf_pool_list = .;
-        *(._net_buf_pool.static.*)
-
-        *(.ble_mesh_data)
-        *(.ble_mesh_tinycrypt_data)
-        BTSTACK_LE_HOST_MESH_DATA_SIZE = ABSOLUTE(. - BTSTACK_LE_HOST_MESH_DATA_START);
-
-
-        btstack_data_end = .;
-
-        *(.dlmalloc_const)
-        *(.mem_heap_const)
-        *(.os_const)
-        *(.os_str)
-        *(.os_data)
-        *(.os_port_data)
-        *(.os_port_const)
-        *(.app.data)
         . = ALIGN(4);
         *(.debug_exception.debug_text)
         *(.debug_exception.debug_const)
         *(.debug_exception.data)
 
         . = ALIGN(4);
-        *(.data)
+    } > ram0
 
-        . = ALIGN(4);
-    } > sdram
-
-    .bss ALIGN(32) (NOLOAD):
+    .ram0_bss ALIGN(4) (NOLOAD):
     {
+        . = ALIGN(4);
+        *(.power_driver.data.bss)
 
-
-
-        btctler_bss_start = .;
-
-        BTCTLER_CONTROLLER_BSS_START = .;
-        *(.bt_rf.data.bss)
-        *(.hci_controller.data.bss)
-        *(.vendor_manager.data.bss)
-        BTCTLER_CONTROLLER_BSS_SIZE = ABSOLUTE(. - BTCTLER_CONTROLLER_BSS_START);
-
-        BTCTLER_LE_CONTROLLER_BSS_START = .;
-        *(.ble_hci.data.bss)
-        *(.ble_ll.data.bss)
-        *(.ble_rf.data.bss)
-        BTCTLER_LE_CONTROLLER_BSS_SIZE = ABSOLUTE(. - BTCTLER_LE_CONTROLLER_BSS_START);
-
-        BTCTLER_CL_BSS_START = .;
-        *(.lmp.data.bss)
-        *(.lmp_auth.data.bss)
-        *(.classic.data.bss)
-        BTCTLER_CL_BSS_SIZE = ABSOLUTE(. - BTCTLER_CL_BSS_START);
-
-        btctler_bss_end = .;
-
-        btstack_bss_start = .;
-        *(.bt_stack_bss)
-        *(.ble_db_bss)
-        *(.ble_sm_bss)
-        *(.ble_att_bss)
-        *(.ble_gatt_bss)
-        *(.btstack_pool)
-
-
-        BTSTACK_LE_HOST_MESH_BSS_START = .;
-        *(.ble_mesh_bss)
-        *(.ble_mesh_tinycrypt_bss)
-        BTSTACK_LE_HOST_MESH_BSS_SIZE = ABSOLUTE(. - BTSTACK_LE_HOST_MESH_BSS_START);
-
-        btstack_bss_end = .;
-        *(.app.data.bss)
         . = ALIGN(4);
         *(.debug_exception.data.bss)
-
-        *(.bss)
-
-        *(.bss.*)
-
-        *(COMMON)
-        *(.mem_heap)
-        *(.memp_memory_x)
 
         . = ALIGN(4);
         *(.os_port_bss)
         *(.os_bss)
 
-        . = ALIGN(4);
-    } > sdram
-
-    _HEAP_BEGIN = ( . + 31 ) / 32 * 32 ;
-    PROVIDE(HEAP_BEGIN = (. + 31) / 32 * 32);
-    _HEAP_END = SDRAM_ORIGIN + SDRAM_SIZE - 32;
-    PROVIDE(HEAP_END = SDRAM_ORIGIN + SDRAM_SIZE - 32);
-    _MALLOC_SIZE = _HEAP_END - _HEAP_BEGIN;
-    PROVIDE(MALLOC_SIZE = _HEAP_END - _HEAP_BEGIN);
-
-
-    . =ORIGIN(ram0);
-    .ram0_data ALIGN(4):
-    {
-        _ram_text_code_begin = .;
-        PROVIDE(ram_text_code_begin = .);
-        . = ALIGN(4);
-        _SPI_CODE_START = .;
-        *(.spi_code)
-        . = ALIGN(4);
-        _SPI_CODE_END = .;
-
-        *(.cache_code)
-        *(.volatile_ram_code)
-        *(.volatile_ram_power)
-        . = ALIGN(4);
-        _ram_text_code_end = .;
-        PROVIDE(ram_text_code_end = .);
-
-        *(.volatile_ram)
-        *(.non_volatile_ram)
-        *(.fft_data)
-
-        . = ALIGN(4);
-        *(.power_driver.data)
-
-
-
-        . = ALIGN(4);
-    } > ram0
-
-    .ram0_bss ALIGN(4):
-    {
         . = ALIGN(4);
         *(.the_debug_isr_stack_c0)
         *(.the_debug_isr_stack_c1)
@@ -873,12 +729,7 @@ SECTIONS
         _stack_info_end = .;
         PROVIDE(stack_info_end = .);
 
-        . = ALIGN(4);
-        *(.power_driver.data.bss)
-
-
         *(.bt_dma)
-
         *(.sram)
 
         . = ALIGN(4);
@@ -903,13 +754,16 @@ PROVIDE(usb_data_end = .);
         . = ALIGN(4);
     } > ram0
 
-    _RAM_HEAP_BEGIN = ( . + 31 ) / 32 * 32;
-    PROVIDE(RAM_HEAP_BEGIN = (. + 31) / 32 * 32);
-    _RAM_HEAP_END = 0x100000 + TLB_SIZE + RAM0_SIZE - 32;
-    PROVIDE(RAM_HEAP_END = 0x100000 + TLB_SIZE + RAM0_SIZE - 32);
-    _RAM_MALLOC_SIZE = _RAM_HEAP_END - _RAM_HEAP_BEGIN;
-    PROVIDE(RAM_MALLOC_SIZE = _RAM_HEAP_END - _RAM_HEAP_BEGIN);
+    _HEAP_BEGIN = ( . + 31 ) / 32 * 32 ;
+    PROVIDE(HEAP_BEGIN = (. + 31) / 32 * 32);
+    _HEAP_END = 0x100000 + RAM0_SIZE - 32;
+    PROVIDE(HEAP_END = 0x100000 + RAM0_SIZE - 32);
+    _MALLOC_SIZE = _HEAP_END - _HEAP_BEGIN;
+    PROVIDE(MALLOC_SIZE = _HEAP_END - _HEAP_BEGIN);
 
+    PROVIDE(RAM_HEAP_BEGIN = 0);
+    PROVIDE(RAM_HEAP_END = 0);
+    PROVIDE(RAM_MALLOC_SIZE = 0);
 
     . = ORIGIN(boot_info);
     .boot_info ALIGN(4):
@@ -1012,12 +866,114 @@ PROVIDE(usb_data_end = .);
     . =ORIGIN(video_ram);
     .video_ram_data ALIGN(4):
     {
+
+        . = ALIGN(4);
+
+
+        btctler_data_start = .;
+
+        BTCTLER_CONTROLLER_DATA_START = .;
+        *(.bt_rf.data)
+        *(.hci_controller.data)
+        *(.vendor_manager.data)
+        BTCTLER_CONTROLLER_DATA_SIZE = ABSOLUTE(. - BTCTLER_CONTROLLER_DATA_START);
+
+        BTCTLER_LE_CONTROLLER_DATA_START = .;
+        *(.ble_hci.data)
+        *(.ble_ll.data)
+        *(.ble_rf.data)
+        BTCTLER_LE_CONTROLLER_DATA_SIZE = ABSOLUTE(. - BTCTLER_LE_CONTROLLER_DATA_START);
+
+        BTCTLER_CL_DATA_START = .;
+        *(.lmp.data)
+        *(.lmp_auth.data)
+        *(.classic.data)
+        BTCTLER_CL_DATA_SIZE = ABSOLUTE(. - BTCTLER_CL_DATA_START);
+
+        btctler_data_end = .;
+ . = ALIGN(4);
+
+
+        btstack_data_start = .;
+        *(.bt_stack_data)
+        *(.ble_db_data)
+        *(.ble_sm_data)
+        *(.ble_att_data)
+        *(.ble_gatt_data)
+
+
+        BTSTACK_LE_HOST_MESH_DATA_START = .;
+  . = (. +3) & ~ 3;
+        _net_buf_pool_list = .;
+        *(._net_buf_pool.static.*)
+
+        *(.ble_mesh_data)
+        *(.ble_mesh_tinycrypt_data)
+        BTSTACK_LE_HOST_MESH_DATA_SIZE = ABSOLUTE(. - BTSTACK_LE_HOST_MESH_DATA_START);
+
+
+        btstack_data_end = .;
+
+        . = ALIGN(4);
+        *(.data)
+
         . = ALIGN(4);
     } > video_ram
 
     .video_ram_bss ALIGN(4) (NOLOAD):
     {
+
+
+
+        btctler_bss_start = .;
+
+        BTCTLER_CONTROLLER_BSS_START = .;
+        *(.bt_rf.data.bss)
+        *(.hci_controller.data.bss)
+        *(.vendor_manager.data.bss)
+        BTCTLER_CONTROLLER_BSS_SIZE = ABSOLUTE(. - BTCTLER_CONTROLLER_BSS_START);
+
+        BTCTLER_LE_CONTROLLER_BSS_START = .;
+        *(.ble_hci.data.bss)
+        *(.ble_ll.data.bss)
+        *(.ble_rf.data.bss)
+        BTCTLER_LE_CONTROLLER_BSS_SIZE = ABSOLUTE(. - BTCTLER_LE_CONTROLLER_BSS_START);
+
+        BTCTLER_CL_BSS_START = .;
+        *(.lmp.data.bss)
+        *(.lmp_auth.data.bss)
+        *(.classic.data.bss)
+        BTCTLER_CL_BSS_SIZE = ABSOLUTE(. - BTCTLER_CL_BSS_START);
+
+        btctler_bss_end = .;
+
+        btstack_bss_start = .;
+        *(.bt_stack_bss)
+        *(.ble_db_bss)
+        *(.ble_sm_bss)
+        *(.ble_att_bss)
+        *(.ble_gatt_bss)
+        *(.btstack_pool)
+
+
+        BTSTACK_LE_HOST_MESH_BSS_START = .;
+        *(.ble_mesh_bss)
+        *(.ble_mesh_tinycrypt_bss)
+        BTSTACK_LE_HOST_MESH_BSS_SIZE = ABSOLUTE(. - BTSTACK_LE_HOST_MESH_BSS_START);
+
+        btstack_bss_end = .;
+
         . = ALIGN(4);
+
+        *(.memp_memory_x)
+
+        *(.bss)
+
+        *(.bss.*)
+
+        *(COMMON)
+
+        . = ALIGN(32);
     } > video_ram
 
     PROVIDE(VIDEO_RAM_HEAP_BEGIN = .);
