@@ -40,6 +40,7 @@ enum usbpods_long_action {
 #define USBPODS_CMD_LHDC_MODE 54
 #define USBPODS_CMD_LONG_BUTTON 55
 #define USBPODS_CMD_EDGE2 56
+#define USBPODS_CMD_EQUALIZER 57
 #define USBPODS_SHORT_BUTTON(cfg) ((cfg).btn_mode & 0x0f)
 #define USBPODS_LONG_BUTTON(cfg) ((cfg).btn_mode >> 4)
 #define USBPODS_LDAC_MODE(cfg) ((cfg).encoder_modes & 1u)
@@ -180,6 +181,24 @@ void usbpods_bt_get(struct usbpods_bt_snapshot *out);
 #define USBPODS_EQ_CHUNK_SIZE 63
 #define USBPODS_EQ_MAX_BANDS 14
 #define USBPODS_EQ_CURVE_SIZE (2 + 7 * USBPODS_EQ_MAX_BANDS)
+#define USBPODS_GENERAL_BANDS 10
+#define USBPODS_GENERAL_CURVE_SIZE (2 + 7 * USBPODS_GENERAL_BANDS)
+#define USBPODS_GENERAL_REPORT_SIZE (4 + USBPODS_GENERAL_CURVE_SIZE)
+struct usbpods_equalizer {
+    u8 enabled;
+    u8 curve[USBPODS_GENERAL_CURVE_SIZE];
+};
+struct usbpods_eq_filter {
+    u32 generation;
+    u32 rate;
+    u32 work[137]; /* WL83 IIR: 28 + 10 * (20 + 16 * 2) bytes */
+    u8 active;
+};
+int usbpods_equalizer_set(u8 enabled, const u8 *curve);
+u32 usbpods_equalizer_get(struct usbpods_equalizer *out, u32 generation);
+void usbpods_equalizer_process(struct usbpods_eq_filter *filter, void *pcm,
+                               u32 frames, u32 rate, u8 bits, u8 channels);
+u8 usbpods_equalizer_error(void);
 int usbpods_edge2_eq_start(u8 action, u8 value, u16 token, const u8 *curve);
 void usbpods_edge2_eq_report(u8 *data);
 int usbpods_edge2_available(const struct usbpods_bt_snapshot *bt);

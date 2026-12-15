@@ -252,6 +252,7 @@ c_SRC_FILES := \
 	../../../../apps/USBPods/edge2.c \
 	../../../../apps/USBPods/edge2_rfcomm.c \
 	../../../../apps/USBPods/audio/audio.c \
+	../../../../apps/USBPods/audio/equalizer.c \
 	../../../../apps/USBPods/audio/codec.c \
 	../../../../apps/USBPods/usb/control.c \
 	../../../../apps/USBPods/usb/web_config.c \
@@ -394,6 +395,7 @@ LFLAGS := \
 	../../../../cpu/wl83/liba/lib_ccm_aes.a \
 	../../../../cpu/wl83/liba/update.a \
 	../../../../cpu/wl83/liba/media.a \
+	../../../../cpu/wl83/liba/media/libIIRFilter.a \
 	--end-group \
 	../../../../include_lib/c++/libstdc++/ucos/libemutls.a \
 	../../../../include_lib/c++/libstdc++/ucos/libc++.a \

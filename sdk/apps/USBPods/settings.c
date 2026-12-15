@@ -6,6 +6,15 @@
 
 #define SETTINGS_MAGIC 0x55504253u
 #define SETTINGS_VERSION 6
+#define EQUALIZER_SETTINGS_ID 2
+#define EQUALIZER_MAGIC 0x31455155u
+
+struct equalizer_record {
+    u32 magic;
+    struct usbpods_equalizer config;
+    u8 reserved[3];
+    u32 crc;
+};
 
 /* Preserve the previously verified v1 slots and keys when adding options. */
 struct settings_v1 {
@@ -29,6 +38,8 @@ static spinlock_t settings_lock;
 static OS_MUTEX vm_lock;
 static u32 revision;
 static u32 saved_revision;
+static struct usbpods_equalizer equalizer;
+static u32 eq_generation = 1, saved_eq_generation = 1;
 
 static u32 settings_crc(const void *data, unsigned int size)
 {
@@ -41,6 +52,55 @@ static u32 settings_crc(const void *data, unsigned int size)
         }
     }
     return ~crc;
+}
+
+static void equalizer_defaults(void)
+{
+    static const u16 frequencies[] = {31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000};
+    memset(&equalizer, 0, sizeof(equalizer));
+    for (unsigned i = 0; i < USBPODS_GENERAL_BANDS; i++) {
+        u8 *band = equalizer.curve + 2 + i * 7;
+        band[0] = frequencies[i] >> 8;
+        band[1] = frequencies[i];
+        band[2] = 16; /* Q = 1.0, encoded as Q12 */
+    }
+}
+
+static int equalizer_valid(u8 enabled, const u8 *curve)
+{
+    int preamp = (short)((curve[0] << 8) | curve[1]);
+    if (enabled > 1 || preamp < -1440 || preamp > 720) return 0;
+    for (unsigned i = 0; i < USBPODS_GENERAL_BANDS; i++) {
+        const u8 *band = curve + 2 + i * 7;
+        int hz = (band[0] << 8) | band[1];
+        int q = (band[2] << 8) | band[3];
+        int gain = (short)((band[5] << 8) | band[6]);
+        if (hz < 20 || hz > 20000 || q < 410 || q > 40960 ||
+            band[4] > 2 || gain < -720 || gain > 720) return 0;
+    }
+    return 1;
+}
+
+int usbpods_equalizer_set(u8 enabled, const u8 *curve)
+{
+    if (!equalizer_valid(enabled, curve)) return USBPODS_INVALID;
+    spin_lock(&settings_lock);
+    if (equalizer.enabled != enabled || memcmp(equalizer.curve, curve, sizeof(equalizer.curve))) {
+        equalizer.enabled = enabled;
+        memcpy(equalizer.curve, curve, sizeof(equalizer.curve));
+        eq_generation++;
+    }
+    spin_unlock(&settings_lock);
+    return USBPODS_OK;
+}
+
+u32 usbpods_equalizer_get(struct usbpods_equalizer *out, u32 generation)
+{
+    spin_lock(&settings_lock);
+    u32 current = eq_generation;
+    if (current != generation) *out = equalizer;
+    spin_unlock(&settings_lock);
+    return current;
 }
 
 static int short_action_valid(u8 action)
@@ -95,6 +155,16 @@ int usbpods_slot_valid(const struct usbpods_slot *slot)
 void usbpods_settings_init(void)
 {
     os_mutex_create(&vm_lock);
+    struct equalizer_record record;
+    if (syscfg_read(EQUALIZER_SETTINGS_ID, &record, sizeof(record)) == sizeof(record) &&
+        record.magic == EQUALIZER_MAGIC &&
+        record.crc == settings_crc(&record, offsetof(struct equalizer_record, crc)) &&
+        equalizer_valid(record.config.enabled, record.config.curve)) {
+        equalizer = record.config;
+    } else {
+        equalizer_defaults();
+    }
+    eq_generation = saved_eq_generation = 1;
     int len = syscfg_read(USBPODS_SETTINGS_ID, &settings, sizeof(settings));
     if (len != sizeof(settings) || settings.version == 1) {
         struct settings_v1 old;
@@ -321,6 +391,8 @@ void usbpods_settings_clear(void)
 {
     spin_lock(&settings_lock);
     settings_defaults();
+    equalizer_defaults();
+    eq_generation++;
     revision++;
     spin_unlock(&settings_lock);
 }
@@ -328,14 +400,26 @@ void usbpods_settings_clear(void)
 void usbpods_settings_revisions(u32 *current, u32 *saved)
 {
     spin_lock(&settings_lock);
-    *current = revision;
-    *saved = saved_revision;
+    *current = revision + eq_generation - 1;
+    *saved = saved_revision + saved_eq_generation - 1;
     spin_unlock(&settings_lock);
 }
 
 int usbpods_settings_flush(void)
 {
     os_mutex_pend(&vm_lock, 0);
+    struct equalizer_record record = {.magic = EQUALIZER_MAGIC};
+    u32 generation = usbpods_equalizer_get(&record.config, saved_eq_generation);
+    if (generation != saved_eq_generation) {
+        record.crc = settings_crc(&record, offsetof(struct equalizer_record, crc));
+        if (syscfg_write(EQUALIZER_SETTINGS_ID, &record, sizeof(record)) != sizeof(record)) {
+            os_mutex_post(&vm_lock);
+            return -1;
+        }
+        spin_lock(&settings_lock);
+        saved_eq_generation = generation;
+        spin_unlock(&settings_lock);
+    }
     struct usbpods_settings snapshot;
     u32 commit_revision;
     spin_lock(&settings_lock);

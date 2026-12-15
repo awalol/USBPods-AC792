@@ -185,13 +185,20 @@ struct src_buffers {
     s32 output[SRC_OUTPUT_FRAMES * 2];
 };
 struct pcm_reader {
+    struct usbpods_eq_filter equalizer;
     struct src_buffers *pcm;
     void *resampler;
     struct resample_frame input, output;
     int output_pos;
     u8 error;
 };
-static struct pcm_reader sbc_reader;
+/* Keep the independent filter histories in RAM0 on Flash-only boards. */
+#ifdef CONFIG_NO_SDRAM_ENABLE
+#define READER_STORAGE __attribute__((section(".sram")))
+#else
+#define READER_STORAGE
+#endif
+static struct pcm_reader sbc_reader READER_STORAGE;
 static s16 frame_pcm[256];
 static unsigned int frame_samples;
 static unsigned int pcm_samples;
@@ -762,7 +769,7 @@ static void lhdc_work(void)
 {
     static lhdcv5_enc_t *encoder;
     static struct lhdc_config config;
-    static struct pcm_reader reader;
+    static struct pcm_reader reader READER_STORAGE;
     static u8 pcm[LHDC_MAX_FRAME_SAMPLES * 2 * 3];
     static u32 session, epoch;
     static unsigned int samples;
@@ -852,6 +859,7 @@ static void lhdc_work(void)
         }
         u32 bytes = 0, frames = 0;
         u32 started = jiffies_usec();
+        usbpods_equalizer_process(&reader.equalizer, pcm, config.samples, config.rate, config.bits, 2);
         int ret = lhdcv5_enc_encode(encoder, pcm, config.samples * 2 * sample_bytes,
                                     result.data, config.mtu, &bytes, &frames);
         u32 finished = jiffies_usec();
@@ -1002,7 +1010,7 @@ static void ldac_work(void)
 {
     static struct usbpods_ldac_encoder *enc;
     static struct ldac_config cfg;
-    static struct pcm_reader reader;
+    static struct pcm_reader reader READER_STORAGE;
     static u8 pcm[LDAC_INPUT_SAMPLES * 2 * 3];
     static struct ldac_payload result;
     static u32 session, epoch;
@@ -1065,6 +1073,7 @@ static void ldac_work(void)
         }
         unsigned int consumed = 0, bytes = 0, frames = 0;
         u32 started = jiffies_usec();
+        usbpods_equalizer_process(&reader.equalizer, pcm, LDAC_INPUT_SAMPLES, cfg.rate, cfg.bits, 2);
         int ret = usbpods_ldac_encoder_encode(enc, pcm, result.data, cfg.mtu,
                                               &consumed, &bytes, &frames);
         u32 finished = jiffies_usec(), elapsed = finished - started;
@@ -1215,6 +1224,7 @@ void usbpods_audio_pump(void *unused)
         }
         if (!encoded_len) {
             unsigned int input_bytes = frame_samples * channels * 2;
+            usbpods_equalizer_process(&sbc_reader.equalizer, frame_pcm, frame_samples, sample_rate, 16, channels);
             unsigned int consumed = sbc_encode(&encoder, frame_pcm, input_bytes,
                                               encoded_frame, sizeof(encoded_frame), &encoded_len);
             pcm_samples = 0;
