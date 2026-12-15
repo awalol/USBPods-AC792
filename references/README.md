@@ -8,6 +8,7 @@
 
 ## USBPods AC7925BE
 
+- [网页蓝牙发射功率](2026-12-15-ac7925be-tx-power.md) 记录自动与 0–10 档控制、WL83 库接口、v7 设置迁移和主机验证。
 - [EDGE 2 实机读取超时](2026-12-15-ac7925be-edge2-rfcomm-address.md) 跟进通道事件地址顺序、板端复现与修复验证。
 - [USBPods 杰理通用调音](2026-12-15-ac7925be-general-eq.md) 记录编码前的十段 EQ、独立预设、协议与主机验证。
 - [MOONDROP EDGE 2 调音与预设](2026-12-15-ac7925be-edge2-tuning.md) 跟进独立控制页的 PEQ 分包读写、本地预设和演示验证。
