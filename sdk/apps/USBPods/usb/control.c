@@ -78,7 +78,8 @@ static void wire_addr(u8 *out, const u8 *native)
 
 static u16 report_size(u8 id)
 {
-    static const u16 sizes[] = {0, 0, 8, 40, 16, 80, 126, 16, 241, 121, 24, 189, 16, 64};
+    static const u16 sizes[] = {0, 0, 8, 40, 16, 80, 126, 16, 241, 121, 24, 189, 16, 64,
+                                USBPODS_EDGE2_SIZE};
     return id < ARRAY_SIZE(sizes) ? sizes[id] : 0;
 }
 
@@ -128,6 +129,7 @@ u16 usbpods_control_get(u8 id, u8 *out, u16 capacity)
         spin_unlock(&control_lock);
         put16(data + 28, bt.media_open ? audio.bitrate / 1000 : 0);
         data[30] = settings.codec_dis;
+        data[31] = usbpods_edge2_available(&bt) ? 2 : 1; /* 0 legacy, 1 capable, 2 ready */
         if (bt.linked) wire_addr(data + 32, bt.addr);
         break;
     case 4:
@@ -227,6 +229,9 @@ u16 usbpods_control_get(u8 id, u8 *out, u16 capacity)
         data[61] = bt.encrypted;
         break;
     }
+    case 14:
+        usbpods_edge2_report(data);
+        break;
     /* Unsupported AirPods, phone, identity and licence reports are empty.
      * CAPS marks those features absent; SET is rejected, never acknowledged
      * as a successful licence installation. */
@@ -299,6 +304,8 @@ static int execute_command(const u8 *data)
     case USBPODS_CMD_LDAC_MODE: case USBPODS_CMD_LDAC_QUALITY:
 #endif
         return usbpods_bt_control(op, value, extra);
+    case USBPODS_CMD_EDGE2:
+        return usbpods_edge2_control(value, extra, command_token(data));
     case 24: case 25: case 26: case 43: case 49:
     case USBPODS_CMD_SHORT_BUTTON: case USBPODS_CMD_LONG_BUTTON:
     {
@@ -326,7 +333,9 @@ void usbpods_control_tick(void)
      * in the USB callback. Four commands bound work per 50ms tick. */
     spin_lock(&control_lock);
     ticks++;
+    u32 usb_epoch = epoch;
     spin_unlock(&control_lock);
+    usbpods_edge2_tick(usb_epoch);
     for (int budget = 0; budget < 4; budget++) {
         struct control_command command;
         spin_lock(&control_lock);

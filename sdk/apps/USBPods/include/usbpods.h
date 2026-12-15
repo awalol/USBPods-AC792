@@ -39,6 +39,7 @@ enum usbpods_long_action {
 #define USBPODS_CMD_LDAC_QUALITY 53
 #define USBPODS_CMD_LHDC_MODE 54
 #define USBPODS_CMD_LONG_BUTTON 55
+#define USBPODS_CMD_EDGE2 56
 #define USBPODS_SHORT_BUTTON(cfg) ((cfg).btn_mode & 0x0f)
 #define USBPODS_LONG_BUTTON(cfg) ((cfg).btn_mode >> 4)
 #define USBPODS_LDAC_MODE(cfg) ((cfg).encoder_modes & 1u)
@@ -171,6 +172,11 @@ void usbpods_control_reset(void);
 void usbpods_control_tick(void);
 int usbpods_bt_control(u8 command, u8 value, u8 extra);
 void usbpods_bt_get(struct usbpods_bt_snapshot *out);
+#define USBPODS_EDGE2_SIZE 36
+int usbpods_edge2_available(const struct usbpods_bt_snapshot *bt);
+int usbpods_edge2_control(u8 action, u8 value, u16 token);
+void usbpods_edge2_tick(u32 usb_epoch);
+void usbpods_edge2_report(u8 *data);
 
 void usbpods_console_init(void);
 void usbpods_console_input(u8 key);

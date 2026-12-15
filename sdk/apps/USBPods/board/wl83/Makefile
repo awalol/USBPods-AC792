@@ -249,6 +249,8 @@ c_SRC_FILES := \
 	../../../../apps/common/usb/usb_epbuf_manager.c \
 	../../../../apps/USBPods/usb/usb.c \
 	../../../../apps/USBPods/bt.c \
+	../../../../apps/USBPods/edge2.c \
+	../../../../apps/USBPods/edge2_rfcomm.c \
 	../../../../apps/USBPods/audio/audio.c \
 	../../../../apps/USBPods/audio/codec.c \
 	../../../../apps/USBPods/usb/control.c \
