@@ -83,7 +83,7 @@ struct settings_v2 {
     u32 magic;u16 version;u8 slot,boot_connect;struct usbpods_slot slots[2];
     u8 codec_dis,preferred_codec,connmode,usb_volume,btn_mode,reserved[3];u32 crc;
 };
-static u8 vm[512], rx[16];
+static u8 vm[512], rx[64];
 static int vm_size, writes, write_fail, bt_calls, irq, key_calls, update_calls, applied_volume;
 static const u8 *replay_during_execution;
 u8 usbpods_ldac_active_mode(void) { return 0; }
@@ -95,7 +95,7 @@ static void (*temperature_timer)(void *);
 static struct usbpods_bt_snapshot peer;
 static void (*rfcomm_handler)(u8, u16, u8 *, u16);
 static int opens, closes, sends;
-static u8 sent[11];
+static u8 sent[61];
 void rfcomm_create_channel_internal(void *ctx, void (*handler)(u8,u16,u8*,u16),
                                     u8 (*addr)[6], u8 channel) {
     assert(!irq && channel == 1 && !memcmp(*addr, peer.addr, 6));
@@ -113,14 +113,100 @@ void rfcomm_disconnect_internal(u16 cid) {
     assert(!irq && cid == 0x123);
     closes++;
 }
-static void reply(u8 feature, u8 command, const char *payload, u8 length) {
+static void reply(u8 feature, u8 command, const void *payload, u8 length) {
     int before = sends;
     usbpods_control_tick();
     assert(sends == before + 1 && sent[6] == feature * 2 && sent[7] == command);
-    u8 data[24] = {0xff,4,0,length,0,0x1d,feature * 2 + 1,command};
+    u8 data[61] = {0xff,4,0,length,0,0x1d,feature * 2 + 1,command};
     memcpy(data + 8, payload, length);
     rfcomm_handler(7, 0x55, data, 3);
     rfcomm_handler(7, 0x55, data + 3, length + 5);
+}
+static void settle_write(void) {
+    for (int i = 0; i < 3; i++) usbpods_control_tick();
+}
+static void test_tuning(void) {
+    u8 result[USBPODS_EQ_REPORT_SIZE];
+    u8 first[53] = {0,6,0xff,0x88};
+    u8 last[11] = {7,7,0xff,0x88};
+    const u8 band[] = {0x03,0xe8,0x10,0,0,0xff,0xc4};
+    for (int i = 0; i < 7; i++) memcpy(first+4+7*i,band,7);
+    memcpy(last+4,band,7);
+    assert(usbpods_edge2_eq_start(8,0,10,NULL) == USBPODS_OK);
+    reply(5,1,"\3\0\1\x3f",4);
+    reply(5,2,"\1",1);
+    reply(5,4,"\x08",1);
+    reply(5,5,first,sizeof(first));
+    assert(sent[3]==2 && sent[8]==0 && sent[9]==6);
+    reply(5,5,last,sizeof(last));
+    assert(sent[8]==7 && sent[9]==7);
+    assert(usbpods_control_get(15,result,sizeof(result)) == sizeof(result));
+    assert(result[1]==0 && result[10]==8 && result[45]==1 && result[46]==8);
+    assert(!memcmp(result+47,first+2,51) && !memcmp(result+98,band,7));
+
+    assert(usbpods_edge2_eq_start(9,4,11,NULL)==USBPODS_OK);
+    reply(5,1,"\2\0\1",3);
+    usbpods_edge2_eq_report(result);
+    assert(result[1]==USBPODS_FAILED); /* unknown preset must never be selected */
+    assert(usbpods_edge2_eq_start(9,1,12,NULL)==USBPODS_OK);
+    reply(5,1,"\2\0\1",3);
+    reply(5,2,"\0",1);
+    usbpods_control_tick();
+    assert(sent[7]==3 && sent[8]==1);
+    settle_write();
+    reply(5,2,"\1",1);
+    usbpods_edge2_eq_report(result);
+    assert(result[1]==0 && result[45]==1 && !result[46]);
+
+    u8 cmd[8]={56,10,8,0,0xab,0xcd,13,0};
+    u8 chunk[63]={0};
+    memcpy(chunk,cmd,8);
+    memcpy(chunk+8,first+2,51);
+    chunk[15]=0;
+    chunk[16]=60;
+    assert(usbpods_control_set(16,chunk,62)==USBPODS_INVALID);
+    assert(usbpods_control_set(16,chunk,63)==USBPODS_OK);
+    chunk[3]=7;
+    chunk[4]++;
+    assert(usbpods_control_set(16,chunk,63)==USBPODS_INVALID);
+    chunk[4]--;
+    memcpy(chunk+8,last+2,9);
+    assert(usbpods_control_set(16,chunk,63)==USBPODS_OK);
+    assert(usbpods_control_set(2,cmd,8)==USBPODS_PENDING);
+    usbpods_control_tick();
+    reply(5,1,"\2\0\x3f",3);
+    reply(5,2,"\0",1);
+    reply(5,4,"\x08",1);
+    reply(5,5,first,sizeof(first));
+    reply(5,5,last,sizeof(last));
+    usbpods_control_tick();
+    first[9]=0;
+    first[10]=60;
+    assert(sent[7]==6 && sent[3]==53 && !memcmp(sent+8,first,53));
+    usbpods_control_tick();
+    assert(sent[7]==6 && sent[3]==11 && !memcmp(sent+8,last,11));
+    settle_write();
+    reply(5,5,first,sizeof(first));
+    reply(5,5,last,sizeof(last));
+    usbpods_control_tick();
+    assert(sent[7]==3 && sent[8]==63);
+    settle_write();
+    reply(5,2,"\x3f",1);
+    usbpods_edge2_eq_report(result);
+    assert(result[1]==0 && result[2]==13 && result[45]==63 && result[46]==8);
+
+    assert(usbpods_edge2_eq_start(10,1,14,last+2)==USBPODS_OK);
+    reply(5,1,"\2\0\x3f",3);
+    reply(5,2,"\0",1);
+    reply(5,4,"\1",1);
+    last[0]=last[1]=0;
+    reply(5,5,last,11);
+    usbpods_control_tick();
+    settle_write();
+    last[10]++;
+    reply(5,5,last,11);
+    usbpods_edge2_eq_report(result);
+    assert(result[1]==USBPODS_FAILED && result[45]==0);
 }
 static void test_edge2(void) {
     u8 buf[40], cmd[8] = {56,0,0,0,0,0,0x34,0x12};
@@ -150,6 +236,7 @@ static void test_edge2(void) {
     assert(usbpods_control_get(14,buf,40) == 36 && buf[1] == USBPODS_OK);
     assert(!memcmp(buf+2,"\x34\x12\6\5\4\3\2\1",8));
     assert(!memcmp(buf+10,"\x64\4\1\x41\1\0\1\0\2" "1.2.5",14));
+    test_tuning();
     assert(usbpods_edge2_control(1,3,2) == USBPODS_OK);
     reply(32,3,"\4",1);
     usbpods_control_tick();
@@ -350,7 +437,7 @@ int main(int argc,char **argv){
     assert(usbpods_control_get(8,buf,sizeof(buf))==241&&buf[0]==1);
     assert(usbpods_control_get(12,buf,sizeof(buf))==16&&buf[0]==1&&buf[1]==3&&buf[2]==3);
     assert((buf[5]&15)==0); /* no false AAC/LDAC/ELD/LHDC capability */
-    for(int id=3;id<=14;id++){
+    for(int id=3;id<=15;id++){
         unsigned int full=usbpods_control_get(id,buf,sizeof(buf));assert(full);
         for(unsigned int n=1;n<=full;n++){
             memset(buf,0xa5,sizeof(buf));assert(usbpods_control_get(id,buf,n)==n);assert(buf[n]==0xa5);
@@ -497,6 +584,19 @@ int main(int argc,char **argv){
     assert(usbpods_settings_option(55,4,0)==USBPODS_OK);
     peer.media_open=0;press(KEY_EVENT_LONG,0);
     usbpods_codec_clear();usbpods_codec_get(&live);assert(!live.codec&&!live.rate&&live.generation>g);
+    req=(struct usb_ctrlrequest){0x21,9,0x310,0,64};
+    assert(usbpods_hid_setup(&device,&req)==1);
+    memset(rx,0,sizeof(rx)); rx_size=64;
+    rx[0]=16;rx[1]=56;rx[2]=10;rx[3]=1;rx[7]=4;
+    irq=1;
+    assert(receive(&device,&req)==0);
+    rx[0]=2;
+    assert(receive(&device,&req)==USB_EP0_SET_STALL);
+    req=(struct usb_ctrlrequest){0x41,17,16,3,63};
+    vendor(&device,&req);
+    memmove(rx,rx+1,63);rx_size=63;
+    assert(receive(&device,&req)==0);
+    irq=0;
     test_edge2();
     puts("PASS: Edge 2 RFCOMM/GAIA readback, v1/v2/v3 migration, persisted codec/LDAC/LHDC modes/bitrate options/CRC/failure retry, final SBC state, "
          "wire reports/MAC/short GET, bounded IRQ queue/replay/reset, unsupported commands, "
