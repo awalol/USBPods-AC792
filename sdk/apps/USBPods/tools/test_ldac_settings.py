@@ -34,11 +34,13 @@ struct sys_event;
 static u8 vm[96];
 static int writes;
 int syscfg_read(int id, void *dest, int len) {
+    if (id == 2) return -1;
     assert(id==1);
     if (len != sizeof(vm)) return -1;
     memcpy(dest,vm,sizeof(vm));return sizeof(vm);
 }
 int syscfg_write(int id, const void *data, int len) {
+    if (id == 2) return len;
     assert(id==1&&len==sizeof(vm));memcpy(vm,data,len);writes++;return len;
 }
 int os_mutex_create(OS_MUTEX *lock) {*lock=0;return 0;}

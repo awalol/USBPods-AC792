@@ -83,7 +83,8 @@ struct settings_v2 {
     u32 magic;u16 version;u8 slot,boot_connect;struct usbpods_slot slots[2];
     u8 codec_dis,preferred_codec,connmode,usb_volume,btn_mode,reserved[3];u32 crc;
 };
-static u8 vm[512], rx[64];
+static u8 vm[512], eq_vm[84], rx[64];
+u8 usbpods_equalizer_error(void) {return 0;}
 static int vm_size, writes, write_fail, bt_calls, irq, key_calls, update_calls, applied_volume;
 static const u8 *replay_during_execution;
 u8 usbpods_ldac_active_mode(void) { return 0; }
@@ -284,8 +285,17 @@ u32 adc_value_to_voltage(u32 vbg,u32 sample){assert(!irq&&vbg&&sample>1);return 
 u16 sys_timer_add(void *priv,void (*func)(void *),u32 msec){
     assert(!priv&&msec==1000);temperature_timer=func;return 1;
 }
-int syscfg_read(int id,void *out,int len){assert(id==1);if(len!=vm_size)return -1;memcpy(out,vm,len);return len;}
+int syscfg_read(int id,void *out,int len){
+    if (id==2) {assert(len==sizeof(eq_vm));memcpy(out,eq_vm,len);return len;}
+    assert(id==1);if(len!=vm_size)return -1;memcpy(out,vm,len);return len;
+}
 int syscfg_write(int id,const void *in,int len){
+    if (id==2) {
+        assert(!irq && len==sizeof(eq_vm));
+        if (write_fail) return -1;
+        memcpy(eq_vm,in,len);
+        return len;
+    }
     assert(!irq&&id==1);writes++;if(write_fail)return -1;
     assert(len<=sizeof(vm));memcpy(vm,in,len);vm_size=len;return len;
 }
@@ -598,6 +608,36 @@ int main(int argc,char **argv){
     assert(receive(&device,&req)==0);
     irq=0;
     test_edge2();
+    usbpods_control_reset();
+    assert(usbpods_control_get(3,buf,sizeof(buf))==40 && buf[39]==1);
+    assert(usbpods_control_get(17,buf,sizeof(buf))==76 && !buf[1] && buf[2]==10);
+    assert(buf[7]==31 && buf[8]==16 && buf[69]==0x3e && buf[70]==0x80);
+    u8 general[8]={57,1,10,0,1,2,3,4}, part[63]={0};
+    memcpy(part,general,8);
+    buf[4]=0xff;buf[5]=0x88; /* -2 dB */
+    buf[12]=120;
+    memcpy(part+8,buf+4,51);
+    assert(usbpods_control_set(16,part,63)==0);
+    part[3]=7;
+    memcpy(part+10,buf+55,21);
+    part[0]=56;part[1]=10;
+    assert(usbpods_control_set(16,part,63)==USBPODS_INVALID);
+    part[0]=57;part[1]=1;
+    assert(usbpods_control_set(16,part,63)==0);
+    assert(usbpods_control_set(2,general,8)==1);
+    usbpods_control_tick();
+    get_ack(buf);assert(buf[1]==0 && buf[2]==57);
+    write_fail=1;assert(usbpods_settings_flush()<0);
+    usbpods_settings_revisions(&current,&saved);assert(current!=saved);
+    write_fail=0;assert(!usbpods_settings_flush());
+    usbpods_settings_revisions(&current,&saved);assert(current==saved);
+    usbpods_settings_init();
+    assert(usbpods_control_get(17,buf,76)==76 && buf[1] && buf[12]==120 && buf[5]==0x88);
+    buf[10]=3; /* unsupported filter */
+    assert(usbpods_equalizer_set(1,buf+4)==USBPODS_INVALID);
+    eq_vm[5]^=1;
+    usbpods_settings_init();
+    assert(usbpods_control_get(17,buf,76)==76 && !buf[1] && !buf[12]);
     puts("PASS: Edge 2 RFCOMM/GAIA readback, v1/v2/v3 migration, persisted codec/LDAC/LHDC modes/bitrate options/CRC/failure retry, final SBC state, "
          "wire reports/MAC/short GET, bounded IRQ queue/replay/reset, unsupported commands, "
          "HID ID/Feature/length checks and WebUSB EP0 payload");

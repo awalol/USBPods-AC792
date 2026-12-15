@@ -141,6 +141,12 @@ static struct usbpods_settings cfg = {.usb_volume = 100, .lhdc_rate = USBPODS_LH
 static unsigned int discoveries;
 
 void usbpods_settings_get(struct usbpods_settings *out) { *out = cfg; }
+static unsigned eq_calls;
+void usbpods_equalizer_process(struct usbpods_eq_filter *filter, void *pcm, u32 frames,
+                               u32 rate, u8 bits, u8 channels) {
+    assert(frames==lhdc_config.samples && channels==2 && rate==lhdc_config.rate && bits==lhdc_config.bits);
+    eq_calls++;
+}
 void usbpods_bt_get(struct usbpods_bt_snapshot *out) { memset(out, 0, sizeof(*out)); }
 struct a2dp_conn *__a2dp_conn_for_addr(const u8 *addr) { return &conn; }
 void avdtp_discover_req(struct avdtp *session) { discoveries++; }
@@ -581,6 +587,7 @@ int main(void)
     lhdc->seid_flags |= 2;
     assert(usbpods_lhdc_source_format(NULL) == USBPODS_PCM_FORMAT(96000, 24));
     assert(verify_stream(1000000) > bytes_400);
+    assert(eq_calls);
     verify_worker_lifecycle();
     verify_lhdc_pcm_jitter_buffer();
     verify_quant_levels();

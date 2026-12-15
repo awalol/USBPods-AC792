@@ -81,6 +81,13 @@ static int audio_src_base_frame_resample(void *handle, struct resample_frame *in
 header = re.sub(r'^#include.*$', '', (app / "include/usbpods.h").read_text(), flags=re.M)
 
 tests = r"""
+static unsigned int eq_samples;
+void usbpods_equalizer_process(struct usbpods_eq_filter *filter, void *pcm, u32 frames,
+                               u32 rate, u8 bits, u8 channels) {
+    assert(filter==&sbc_reader.equalizer && pcm==frame_pcm && rate==sample_rate && bits==16);
+    assert(channels==(encoder.mode==SBC_MODE_MONO ? 1 : 2));
+    eq_samples += frames;
+}
 u32 usbpods_codec_requested_format(u8 codec) { return usbpods_audio_preferred_format(); }
 void usbpods_settings_get(struct usbpods_settings *out) {
     memset(out, 0, sizeof(*out));
@@ -113,6 +120,7 @@ unsigned int sbc_encode(sbc_t *sbc, const void *input, size_t len,
     assert(capacity >= stub_frame_len);
     last_pcm_sample = ((const s16 *)input)[len / 2 - 1];
     encoded_samples_total += len / channels / 2;
+    assert(eq_samples==encoded_samples_total);
     memset(output, 0x9c, stub_frame_len);
     *written = stub_frame_len;
     return len;
@@ -137,7 +145,7 @@ static void reset_test(int frequency, int blocks, int subbands, int mono) {
     cfg.bitpool = 35;
     read_pos = write_pos = overflow_bytes = input_epoch = pump_epoch = 0;
     malformed_packets = sent_packets = backpressure = idle_drop_bytes = 0;
-    encoded_samples_total = sent_frames_total = packets_total = expected_timestamp = 0;
+    eq_samples = encoded_samples_total = sent_frames_total = packets_total = expected_timestamp = 0;
     send_calls = fail_on_call = 0;
     mtu = 754;
     stub_frame_len = 120;

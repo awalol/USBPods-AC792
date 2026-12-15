@@ -112,6 +112,12 @@ static int rejected_len, rejected_frames;
 static u32 rejected_ts;
 static int permit_timestamp_gap;
 void usbpods_settings_get(struct usbpods_settings *out) { *out = settings; }
+static unsigned eq_calls;
+void usbpods_equalizer_process(struct usbpods_eq_filter *filter, void *pcm, u32 frames,
+                               u32 rate, u8 bits, u8 channels) {
+    assert(frames==128 && channels==2 && rate==ldac_config.rate && bits==ldac_config.bits);
+    eq_calls++;
+}
 void usbpods_bt_get(struct usbpods_bt_snapshot *out) { memset(out, 0, sizeof(*out)); }
 u32 usbpods_codec_requested_format(u8 codec) {
     return requested ? requested : usbpods_audio_preferred_format();
@@ -328,6 +334,7 @@ int main(void) {
         for (u8 bits = 16; bits <= 24; bits += 8)
             for (u8 quality = 0; quality < 3; quality++)
                 stream_test(rates[r], bits, quality, 0);
+    assert(eq_calls);
     retry_and_epochs();
     format_conversion();
     configure(48000,16,0,0,48000,16);
