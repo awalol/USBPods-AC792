@@ -8,6 +8,8 @@
 
 ## USBPods AC7925BE
 
+- [关闭 DDR 后的代码体积与 SRAM 布局](2026-12-15-ac7925be-ddr-off.md) 记录 Flash 执行、PCM 接收回调地址、文件系统及编码器占用和主机验证。
+- [无 DDR 静态编码器与 LDAC 板测](2026-12-15-ac7925be-static-codecs.md) 跟进共享编码工作区、任务栈、烧录和 MOONDROP EDGE 2 播放验证。
 - [PC09 短按和长按独立设置](2026-12-13-ac7925be-pc09-actions.md)：按键动作、v6 设置迁移、网页兼容及主机验证。
 - [PC09 短按切换蓝牙连接](2026-12-14-ac7925be-pc09-toggle.md)：跟进短按动作 5 的语义变化及主机验证。
 - [LDAC Source 软件编码与 WL83 FFT 模式](2026-12-11-ac7925be-ldac-source.md)：记录 AOSP 编码迁入、杰理解码库参考、可切换优化后端、静音浮点异常修复、构建与板端验证。

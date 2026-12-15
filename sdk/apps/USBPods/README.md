@@ -39,6 +39,10 @@ Windows 使用 `C:/JL/pi32/bin` 的杰理工具链和 SDK 自带 Make，另需 P
 # 恢复 UAC1。
 & .\sdk\tools\utils\make.exe -C sdk UAC=1 -j4
 
+# 关闭 DDR，主程序从 Flash 执行，PCM 接收回调和运行数据放在片内 SRAM。
+# 默认 DDR=1。下载该版本时，给 flash_ac792n_USBPods 同样传入 DDR=0。
+& .\sdk\tools\utils\make.exe -C sdk UAC=1 DDR=0 -j4
+
 # 仅构建 SBC，用于排查兼容性。
 & .\sdk\tools\utils\make.exe -C sdk UAC=1 LHDC=0 LDAC=0 -j4
 
