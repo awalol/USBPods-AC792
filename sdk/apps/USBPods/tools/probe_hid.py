@@ -142,6 +142,39 @@ def send_command(handle, values):
         raise c.WinError(c.get_last_error())
     return token
 
+def read_edge2(handle, length, action):
+    report_id = 14 if action == 0 else 15
+    started = time.monotonic()
+    token = send_command(handle, [56, action, 0])
+    result = {"report": report_id, "action": action, "token": token}
+    while time.monotonic() - started < (15 if action == 0 else 25):
+        time.sleep(0.05)
+        detail = get_report(handle, length, 13)
+        if detail[2] != 56 or int.from_bytes(detail[40:42], "little") != token or detail[1] == 1:
+            continue
+        if detail[1]:
+            result["command_error"] = detail[1]
+            break
+        raw = get_report(handle, length, report_id)
+        if int.from_bytes(raw[2:4], "little") != token or raw[35 if action == 0 else 10] != action:
+            raise RuntimeError("EDGE 2 request replaced during readback")
+        if raw[1] == 1:
+            continue
+        result["result"] = raw[1]
+        if not raw[1]:
+            if action == 0:
+                result.update(battery=raw[10], anc=raw[11],
+                              firmware=raw[19:35].split(b"\0")[0].decode(errors="replace"))
+            else:
+                result.update(presets=list(raw[12:12+raw[11]]), active=raw[45], bands=raw[46])
+        break
+    else:
+        raise RuntimeError(f"EDGE 2 report {report_id} timed out")
+    result["elapsed_ms"] = round((time.monotonic() - started) * 1000)
+    print(json.dumps(result))
+    return result.get("result") == 0
+
+
 def audio_outputs():
     winmm = c.WinDLL("winmm")
     class Caps(c.Structure):
@@ -201,7 +234,9 @@ parser=argparse.ArgumentParser()
 parser.add_argument("--watch",type=int,default=1,help="Number of one-second status samples")
 parser.add_argument("--tone",help="Unique Windows audio output name; sends 3s quiet tone")
 parser.add_argument("--list-audio",action="store_true")
-parser.add_argument("--command",type=int,nargs=3,metavar=("OP","VALUE","EXTRA"),
+commands=parser.add_mutually_exclusive_group()
+commands.add_argument("--edge2-read",action="store_true",help="Read EDGE 2 status and EQ with timed asynchronous replies")
+commands.add_argument("--command",type=int,nargs=3,metavar=("OP","VALUE","EXTRA"),
                     help="Send an 8-byte command feature (same protocol as the web UI)")
 args=parser.parse_args()
 if args.list_audio:
@@ -221,6 +256,15 @@ else:
                                    "address":":".join(f"{x:02x}" for x in saved_slots[2+i*39:8+i*39]),
                                    "name":saved_slots[8+i*39:40+i*39].split(b"\0")[0].decode("utf-8",errors="replace")}
                                   for i in range(2)]}))
+        if args.edge2_read:
+            status = get_report(handle, length, 3)
+            if status[31] != 2:
+                raise SystemExit("EDGE 2 control is not ready")
+            sizes.update({14: 36, 15: 147})
+            status_ok = read_edge2(handle, length, 0)
+            eq_ok = read_edge2(handle, length, 8) if status[38] else False
+            if not status_ok or not eq_ok:
+                raise SystemExit("EDGE 2 readback incomplete")
         if args.command:
             print(json.dumps({"submitted_command":args.command,"token":send_command(handle,args.command)}))
             time.sleep(.15)
