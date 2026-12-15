@@ -42,12 +42,14 @@ enum usbpods_long_action {
 #define USBPODS_CMD_EDGE2 56
 #define USBPODS_CMD_EQUALIZER 57
 #define USBPODS_CMD_TX_POWER 58
+#define USBPODS_CMD_RF_SWITCH 59
 #define USBPODS_TX_POWER_MAX 10
 #define USBPODS_TX_POWER_AUTO 0xff
 #define USBPODS_SHORT_BUTTON(cfg) ((cfg).btn_mode & 0x0f)
 #define USBPODS_LONG_BUTTON(cfg) ((cfg).btn_mode >> 4)
 #define USBPODS_LDAC_MODE(cfg) ((cfg).encoder_modes & 1u)
 #define USBPODS_LHDC_MODE(cfg) (((cfg).encoder_modes >> 1) & 1u)
+#define USBPODS_RF_SWITCH(cfg) (((cfg).encoder_modes >> 2) & 1u)
 #define USBPODS_PCM_FORMAT(rate, bits) ((rate) | ((u32)(bits) << 20))
 #define USBPODS_PCM_RATE(format) ((format) & 0xfffff)
 #define USBPODS_PCM_BITS(format) ((format) >> 20)
@@ -70,7 +72,7 @@ struct usbpods_settings {
     u8 usb_volume;
     u8 btn_mode;
     u8 lhdc_rate; /* enum usbpods_lhdc_rate */
-    u8 encoder_modes; /* bits 0/1: LDAC/LHDC FFT; high nibble: 0 auto, 1..11 fixed */
+    u8 encoder_modes; /* bits 0/1: FFT; bit 2: internal antenna; high nibble: TX power */
     u8 ldac_quality; /* 0: HQ, 1: SQ, 2: MQ */
     u32 crc;
 };
@@ -88,6 +90,7 @@ struct usbpods_scan_entry {
 };
 struct usbpods_bt_snapshot {
     u8 ready, linked, connecting, searching, disconnecting, media_open;
+    u8 rf_switch; /* PA14 readback: 0 unavailable, 1 external, 2 internal */
     u8 battery_percent; /* 0xff until the current headset reports a level. */
     u8 addr[6];
     char name[USBPODS_NAME_LEN];

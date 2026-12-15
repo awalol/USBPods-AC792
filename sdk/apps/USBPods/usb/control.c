@@ -109,6 +109,7 @@ u16 usbpods_control_get(u8 id, u8 *out, u16 capacity)
                   (bt.connecting ? 4 : 0) | (bt.searching ? 0x20 : 0);
         data[2] = 127; /* Headset absolute volume is not implemented. */
         data[3] = settings.slot + 1;
+        data[4] = bt.rf_switch; /* 0 legacy/unavailable, 1 external, 2 internal */
         data[7] = bt.media_open ? audio.codec : 0;
         data[8] = bt.media_open && !bt.disconnecting && bt.battery_percent <= 100
                   ? bt.battery_percent : 0xff;
@@ -346,6 +347,7 @@ static int execute_command(const u8 *data)
     case 1: case 2: case 3: case 4: case 10: case 11: case 12: case 13:
     case 14: case 15: case 16: case 28: case 29: case 30:
     case USBPODS_CMD_TX_POWER:
+    case USBPODS_CMD_RF_SWITCH:
 #if USBPODS_LHDC_SOURCE
     case USBPODS_CMD_LHDC_RATE: case USBPODS_CMD_LHDC_MODE:
 #endif

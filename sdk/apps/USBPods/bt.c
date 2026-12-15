@@ -208,8 +208,11 @@ static u8 headset_battery_percent(void)
 static void publish_snapshot(void)
 {
     u8 battery = headset_battery_percent();
+    int level = gpio_read(TCFG_RF_SWITCH_IO);
     spin_lock(&snapshot_lock);
     snapshot.ready = ready;
+    snapshot.rf_switch = level == TCFG_RF_SWITCH_EXTERNAL ? 1 :
+                         level == TCFG_RF_SWITCH_INTERNAL ? 2 : 0;
     snapshot.linked = linked;
     snapshot.connecting = connecting || waiting_candidate_page;
     snapshot.searching = searching;
@@ -261,6 +264,16 @@ static void apply_tx_power(u8 level)
         u8 initial = level == USBPODS_TX_POWER_AUTO ? USBPODS_TX_POWER_MAX : level;
         lmp_set_fix_power(peer, initial);
     }
+}
+
+static int apply_rf_switch(u8 internal)
+{
+    int level = internal ? TCFG_RF_SWITCH_INTERNAL : TCFG_RF_SWITCH_EXTERNAL;
+    if (gpio_direction_output(TCFG_RF_SWITCH_IO, level) ||
+        gpio_read(TCFG_RF_SWITCH_IO) != level) {
+        return USBPODS_FAILED;
+    }
+    return USBPODS_OK;
 }
 
 static void acl_connected(const u8 *addr)
@@ -781,6 +794,9 @@ static void command_dispatch(void *arg)
             }
         }
         usbpods_settings_clear();
+        if (apply_rf_switch(0) != USBPODS_OK) {
+            puts("USBPods: failed to restore external antenna\n");
+        }
         apply_tx_power(USBPODS_TX_POWER_AUTO);
         disconnect_peer(0);
         puts("USBPods: forgotten both slots and their link keys\n");
@@ -836,6 +852,15 @@ int usbpods_bt_control(u8 command, u8 value, u8 extra)
     if (!ready) return USBPODS_NOT_READY;
     control_result = 0;
     switch (command) {
+    case USBPODS_CMD_RF_SWITCH:
+        if (value > 1) return USBPODS_INVALID;
+        if (apply_rf_switch(value) != USBPODS_OK) {
+            apply_rf_switch(USBPODS_RF_SWITCH(cfg));
+            publish_snapshot();
+            return USBPODS_FAILED;
+        }
+        publish_snapshot();
+        return usbpods_settings_option(command, value, extra);
     case USBPODS_CMD_TX_POWER: {
         /* An outgoing page may already have allocated its controller link. */
         if (connecting && !disconnecting) return USBPODS_BUSY;
@@ -1206,10 +1231,14 @@ void usbpods_bt_status(void)
 
 int usbpods_bt_init(void)
 {
+    struct usbpods_settings cfg;
+    usbpods_settings_get(&cfg);
     gpio_set_pull_up(TCFG_RF_SWITCH_IO, 0);
     gpio_set_pull_down(TCFG_RF_SWITCH_IO, 0);
     gpio_set_die(TCFG_RF_SWITCH_IO, 1);
-    gpio_direction_output(TCFG_RF_SWITCH_IO, TCFG_RF_SWITCH_INTERNAL);
+    if (apply_rf_switch(USBPODS_RF_SWITCH(cfg)) != USBPODS_OK) {
+        puts("USBPods: antenna switch initialization failed\n");
+    }
     bt_max_pwr_set(USBPODS_TX_POWER_MAX, 6, 6, 10);
     bt_set_user_ctrl_conn_num(1);
     set_bt_data_rate_acl_3mbs_mode(1);

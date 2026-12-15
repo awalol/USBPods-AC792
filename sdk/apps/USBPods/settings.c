@@ -5,7 +5,7 @@
 #include "usbpods.h"
 
 #define SETTINGS_MAGIC 0x55504253u
-#define SETTINGS_VERSION 7
+#define SETTINGS_VERSION 8
 #define EQUALIZER_SETTINGS_ID 2
 #define EQUALIZER_MAGIC 0x31455155u
 
@@ -192,7 +192,8 @@ void usbpods_settings_init(void)
         (settings.version >= 4 && settings.ldac_quality > 2) ||
         (settings.version == 4 && settings.encoder_modes > 1) ||
         (settings.version >= 5 && settings.version < 7 && (settings.encoder_modes & ~3u)) ||
-        (settings.version >= 7 && ((settings.encoder_modes & 0x0c) ||
+        (settings.version == 7 && (settings.encoder_modes & 4)) ||
+        (settings.version >= 7 && ((settings.encoder_modes & 8) ||
                                    (settings.encoder_modes >> 4) > USBPODS_TX_POWER_MAX + 1)) ||
         settings.crc != settings_crc(&settings, offsetof(struct usbpods_settings, crc))) {
         settings_defaults();
@@ -237,6 +238,16 @@ void usbpods_settings_init(void)
 
 int usbpods_settings_option(u8 command, u8 value, u8 extra)
 {
+    if (command == USBPODS_CMD_RF_SWITCH) {
+        if (value > 1) return USBPODS_INVALID;
+        spin_lock(&settings_lock);
+        if (USBPODS_RF_SWITCH(settings) != value) {
+            settings.encoder_modes = (settings.encoder_modes & ~4u) | (value << 2);
+            revision++;
+        }
+        spin_unlock(&settings_lock);
+        return USBPODS_OK;
+    }
     if (command == USBPODS_CMD_TX_POWER) {
         if (value > USBPODS_TX_POWER_MAX && value != USBPODS_TX_POWER_AUTO) return USBPODS_INVALID;
         u8 code = value == USBPODS_TX_POWER_AUTO ? 0 : value + 1;
