@@ -103,7 +103,8 @@ u16 usbpods_control_get(u8 id, u8 *out, u16 capacity)
         data[2] = 127; /* Headset absolute volume is not implemented. */
         data[3] = settings.slot + 1;
         data[7] = bt.media_open ? audio.codec : 0;
-        data[8] = 0xff; /* No battery protocol; never report a fake percentage. */
+        data[8] = bt.media_open && !bt.disconnecting && bt.battery_percent <= 100
+                  ? bt.battery_percent : 0xff;
         data[9] = (settings.boot_connect ? 1 : 0) | 16 |
                   (USB_AUDIO_VERSION == 0x10 ? 4 : 0) | 64;
         data[10] = settings.connmode;

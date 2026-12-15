@@ -234,7 +234,7 @@
 #define TCFG_TWS_AUTO_ROLE_SWITCH_ENABLE        0
 #define TCFG_TWS_POWER_BALANCE_ENABLE           0
 
-/* Native A2DP Source + AVRCP. No Bluetooth sink, HFP, or HID device. */
+/* Native A2DP Source + AVRCP, with HFP AG for headset battery reports. */
 #define TCFG_BT_SUPPORT_PROFILE_SPP             0
 #define TCFG_BT_SUPPORT_PROFILE_HFP             0
 #define TCFG_BT_SUPPORT_PROFILE_A2DP            0
@@ -244,7 +244,7 @@
 #define TCFG_BT_SUPPORT_PROFILE_PBAP            0
 #define TCFG_BT_SUPPORT_PROFILE_PAN             0
 #define TCFG_BT_SUPPORT_PROFILE_MAP             0
-#define TCFG_BT_SUPPORT_PROFILE_HFP_AG          0
+#define TCFG_BT_SUPPORT_PROFILE_HFP_AG          1
 #define TCFG_BT_SUPPORT_PROFILE_BIP             0
 #define TCFG_BT_SUPPORT_PROFILE_OPP             0
 #define TCFG_BT_SUPPORT_PROFILE_IAP             0

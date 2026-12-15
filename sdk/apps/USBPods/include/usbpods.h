@@ -77,6 +77,7 @@ struct usbpods_scan_entry {
 };
 struct usbpods_bt_snapshot {
     u8 ready, linked, connecting, searching, disconnecting, media_open;
+    u8 battery_percent; /* 0xff until the current headset reports a level. */
     u8 addr[6];
     char name[USBPODS_NAME_LEN];
     u8 scan_count;

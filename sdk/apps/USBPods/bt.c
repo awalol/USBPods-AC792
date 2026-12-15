@@ -75,6 +75,7 @@ extern struct _stack_config *user_stack_configs;
 extern u8 bt_get_emitter_enable_flag(void);
 extern int a2dp_send_cmd(u8 *addr, int command);
 extern u8 l2cap_search_channel_exist_via_psm(u16 psm);
+extern u8 hfp_ag_get_battery_level(u8 *addr);
 
 #define A2DP_CMD_CONNECT 50
 #define AVDTP_PSM 0x0019
@@ -190,8 +191,19 @@ static int reconnect_for_lhdc_rate(u8 target)
 }
 #endif
 
+static u8 headset_battery_percent(void)
+{
+    if (!linked || !channel_open || disconnecting || !(channel_mask & HFP_AG_CH)) {
+        return 0xff;
+    }
+    /* WL83 exposes the raw IPHONEACCEV key 1 value, in ten steps. */
+    u8 level = hfp_ag_get_battery_level(peer);
+    return level <= 9 ? (level + 1) * 10 : 0xff;
+}
+
 static void publish_snapshot(void)
 {
+    u8 battery = headset_battery_percent();
     spin_lock(&snapshot_lock);
     snapshot.ready = ready;
     snapshot.linked = linked;
@@ -199,6 +211,7 @@ static void publish_snapshot(void)
     snapshot.searching = searching;
     snapshot.disconnecting = disconnecting;
     snapshot.media_open = channel_open;
+    snapshot.battery_percent = battery;
     memcpy(snapshot.addr, peer, sizeof(peer));
     memcpy(snapshot.name, peer_name, sizeof(peer_name));
     snapshot.scan_count = scan_count;
@@ -328,7 +341,7 @@ static void a2dp_connected(void)
         return;
     }
     channel_open = linked = 1;
-    channel_mask = A2DP_SOURCE_MEDIA_CHANNELS;
+    channel_mask |= A2DP_SOURCE_MEDIA_CHANNELS;
     connecting = 0;
     retries = 0; /* An ACL alone is not a successful audio connection. */
     profile_due = 0;
@@ -958,6 +971,10 @@ static void event_dispatch(void *arg)
                 break;
             }
             source_role_enable();
+            bt_set_disable_hfp_ag_flag(1);
+            if (bt_hfp_ag_buf_init(NULL, 0, 1)) {
+                puts("USBPods: HFP AG battery initialization failed\n");
+            }
             bt_set_emitter_pin_code_flag(0);
             bt_inquiry_result_handle_register(inquiry_result);
             bt_read_remote_name_handle_register(peer_name_result);
