@@ -8,6 +8,7 @@
 
 ## USBPods AC7925BE
 
+- [USBPods 杰理通用调音](2026-12-15-ac7925be-general-eq.md) 记录编码前的十段 EQ、独立预设、协议与主机验证。
 - [MOONDROP EDGE 2 调音与预设](2026-12-15-ac7925be-edge2-tuning.md) 跟进独立控制页的 PEQ 分包读写、本地预设和演示验证。
 - [MOONDROP EDGE 2 独立控制页](2026-12-15-ac7925be-edge2-control.md) 记录 GAIA 命令、RFCOMM 通道、网页回读与待做的板测。
 - [蓝牙耳机电量显示](2026-12-15-ac7925be-headset-battery.md) 记录 HFP AG 电量档位、USB 状态报告与网页验证。
