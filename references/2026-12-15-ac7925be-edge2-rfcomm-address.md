@@ -22,4 +22,8 @@ sdk/tools/utils/make.exe -C sdk DDR=0 UAC=1 LHDC=1 LDAC=1 -j8
 python -X utf8 sdk/apps/USBPods/tools/probe_hid.py --edge2-read --watch 0
 ```
 
-构建目标为 `ac792n_USBPods`，使用本地 Release 配置。更新固件后应在同一副耳机上核对两份报告的 `result` 均为 0、降噪模式与预设列表有效，并在通道空闲关闭后再次读取。
+修复 `40531a3` 和回归测试 `4296f05` 通过上述协议、蓝牙及网页主机验证。`ac792n_USBPods` 使用本地 Release 配置完成链接，日志见 `tmp/edge2-address-build.log`，`sdk.elf` 的 SHA-256 为 `B10F6F3327EB0D3D863023F8640FD19ACEF65A63133BA392BE7DD572B9F1751B`。
+
+原固件后续探测还在报告 13 及通用报告预读时出现 `WinError 31`，见 `tmp/edge2-address-before.log` 与 `tmp/edge2-address-retry.log`。专项探测跳过通用预读，遇到该错误最多重试两次只读操作。此 USB 错误与 RFCOMM 超时的关联尚未确定。
+
+本轮仅在原固件上复现故障。更新固件后应在同一副耳机上核对两份报告的 `result` 均为 0、降噪模式与预设列表有效，并在通道空闲关闭后再次读取。
